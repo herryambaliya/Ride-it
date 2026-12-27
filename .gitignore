@@ -1,0 +1,57 @@
+# Android and Gradle generated content
+.gradle/
+.idea/
+.kotlin/
+**/build/
+**/.cxx/
+**/.externalNativeBuild/
+**/captures/
+**/out/
+*.iml
+local.properties
+
+# Logs, artifacts and old patch files
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+*.hex
+*.elf
+*.log
+.bikepatch-backups/
+.rideit-import-*/
+*.tmp
+*.bak
+Thumbs.db
+.DS_Store
+
+# Downloaded archives / ride data belong outside the repo
+/*.zip
+/*.7z
+/*.rar
+/Android/BikeDashboard/*.zip
+/local-data/
+/ride-data/
+/offline-maps/
+
+# Credentials / personal data (never commit)
+.env
+.env.*
+!.env.example
+secrets.properties
+keystore.properties
+signing.properties
+google-services.json
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pem
+*.key
+*.obf
+*.obf.zip
+*.gpx
+
+# Do NOT blanket-ignore .jar, .aar, .so, or app/src.
+# Gradle wrapper JAR and legitimate local dependencies may be needed.

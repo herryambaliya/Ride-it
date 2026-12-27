@@ -1,0 +1,6 @@
+V3.0.1 ASCII READY
+V3 SNAPSHOT COMMITTED: ACTIVE R distance=-1 NEAR=1 TEST=0
+LOCAL MAP COMMITTED: roads=1 route=0
+PASS: combined screen/large-arrow fallback, all 33 maneuver symbols, distance bounds, NEAR frame, heading-up frame and route match checks.
+V3.0.1 printable BLE callback tests passed: all 75 samples, max map, wrap, invalid frame, dropped frame, timeout, replay and stop overriding partial old route.
+V3 cross-language firmware tests passed: atomic snapshots, replay, CRC, all 33 maneuvers, map bounds, expiry, wrap, independent GPS and all 75 bench samples.

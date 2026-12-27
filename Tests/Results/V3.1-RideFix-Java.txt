@@ -1,0 +1,2 @@
+PASS: 46 Google navigation, distance evidence, stale state and V301 transport checks
+PASS 59 ride-fix assertions: NOW variants, NEAR expiry, conflicting turns, journey fields, course-up geometry and wire frames.

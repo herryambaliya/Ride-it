@@ -1,0 +1,3 @@
+<resources>
+    <string name="maps_visible_card_description">Optional read-only Google Maps navigation card access. Only matches visible current turn text to an active Maps navigation notification; no taps, screen captures, other applications, uploads or stored routes.</string>
+</resources>
