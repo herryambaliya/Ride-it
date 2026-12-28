@@ -66,7 +66,7 @@ class DashboardService : Service() {
         val enabled=DashboardState.localMapEnabled.value
         val provider=DashboardState.provider.value
         val active=live.snapshot.state==V3Protocol.State.ACTIVE
-        val mode=if(!enabled||testing||!active)"" else provider
+        val mode=if(!enabled||testing||!active||live.snapshot.held)"" else provider
         if(mode!=mapMode){mapMode=mode;lastMapBearing=null;lastMapBearingAt=0;lastMapBearingFix=null;clearLocalMap()}
         if(mode.isEmpty()){
             DashboardState.localMapStatus.value=if(!enabled)"Local map off" else if(testing)"Local map disabled during test" else "Waiting for active route"
@@ -88,7 +88,7 @@ class DashboardService : Service() {
         if(mapBusy||(mapAttempt!=0L&&now-mapAttempt<3000L))return
         mapAttempt=now;mapBusy=true
         val epoch=mapEpoch
-        val bearing=if(mode=="GOOGLE")reliableCourse(fix,now) else null
+        val bearing=if(mode=="GOOGLE")reliableCourse(fix,now) else live.mapBearing
         val kind=if(mode=="OSMAND")2 else if(bearing!=null)3 else 1
         scope.launch {
             try {
@@ -104,7 +104,8 @@ class DashboardService : Service() {
                     DashboardState.localMapStatus.value="Waiting for fresh local map"
                     return@launch
                 }
-                if(bearing!=null&&latest.hasBearing()&&latest.hasSpeed()&&latest.speed>=2f){
+                if(mode=="OSMAND"&&(current.revision!=live.revision||current.mapBearing!=live.mapBearing))return@launch
+                if(mode=="GOOGLE"&&bearing!=null&&latest.hasBearing()&&latest.hasSpeed()&&latest.speed>=2f){
                     val difference=kotlin.math.abs(((latest.bearing-bearing+540f)%360f)-180f)
                     if(difference>45f){DashboardState.localMapStatus.value="Updating map direction";return@launch}
                 }

@@ -43,7 +43,7 @@ inline bool decode(const uint8_t* b,size_t size,Snapshot &output){
  if(b[pos++]!=3)return false;
  s.state=b[pos++];s.maneuver=b[pos++];s.next=b[pos++];s.shape=b[pos++];
  s.circulation=b[pos++];s.heading=b[pos++];s.flags=b[pos++];
- if(s.state>HEAD||s.maneuver>33||s.next>33||s.shape>33||s.circulation>2||s.heading>8||(s.flags&~7u))return false;
+ if(s.state>HEAD||s.maneuver>33||s.next>33||s.shape>33||s.circulation>2||s.heading>8||(s.flags&~15u))return false;
  s.turn=int32_t(read32(b+pos));pos+=4;s.remaining=int32_t(read32(b+pos));pos+=4;
  s.seconds=int32_t(read32(b+pos));pos+=4;s.eta=int16_t(read16(b+pos));pos+=2;
  if(!range(s.turn,9999999)||!range(s.remaining,9999999)||!range(s.seconds,5999940)||!range(s.eta,1439))return false;
@@ -68,6 +68,7 @@ inline bool decode(const uint8_t* b,size_t size,Snapshot &output){
  if(*s.exit&&s.maneuver!=9&&s.maneuver!=12&&s.maneuver!=13&&s.maneuver!=23&&s.maneuver!=24&&s.maneuver!=25&&s.maneuver!=26)return false;
  if((s.flags&2)&&(!active||s.turn!=0))return false;
  if((s.flags&4)&&(!active||s.turn!=-1||(s.flags&2)))return false;
+ if((s.flags&8)&&(!active||(s.flags&7)||s.turn!=-1||s.remaining!=-1||s.seconds!=-1||s.eta!=-1||s.count||s.next||*s.lane))return false;
  output=s;return true;
 }
 // ASCII transport helpers. Strict URL-safe alphabet and canonical final bits.

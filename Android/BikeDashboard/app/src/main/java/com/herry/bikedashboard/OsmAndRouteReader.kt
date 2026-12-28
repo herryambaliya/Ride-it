@@ -26,7 +26,8 @@ data class EngineReading(
     val profile: String? = null,
     val revision: String = "idle",
     val routeInProgress: Boolean = false,
-    val mapAnchor: RouteGeometry.Point? = null
+    val mapAnchor: RouteGeometry.Point? = null,
+    val mapBearing: Int? = null
 )
 
 /** Reads the in-process OsmAnd SDK, using the same next-turn calls as its
@@ -60,6 +61,7 @@ class OsmAndRouteReader(private val app: OsmandApplication, private val gps: Gps
         }
     }
     private var priorSimulated = false
+    private var lastGeometryReport=""
     private var arrivedAt:Long?=null
     private var lastException: String? = null
 
@@ -198,13 +200,21 @@ class OsmAndRouteReader(private val app: OsmandApplication, private val gps: Gps
         val laneType=helper.getNextRouteDirectionInfo(NextDirectionInfo(),false)?.directionInfo
             ?.takeIf { it.routePointOffset==info.routePointOffset }?.getTurnType() ?: type
         val lanes=OsmAndFields.lanes(laneType.getLanes())
-        val shape=if(m==Maneuver.RB&&!type.isExitAngleUnknown())roundShape(nodes,info) else Maneuver.UNKNOWN
+        val shape=if(m==Maneuver.RB&&(!type.isExitAngleUnknown()||info.routeEndPointOffset>info.routePointOffset))roundShape(nodes,info) else Maneuver.UNKNOWN
         val circulation=if(m==Maneuver.RB)OsmAndFields.circulation(type.getValue()) else Circulation.UNKNOWN
         val projection=helper.getLastProjection()
-        val preview=if(projection!=null&&route.getCurrentRoute()>0) {
-            val index=route.getCurrentRoute().coerceIn(0,nodes.size)
-            RouteGeometry.preview(point(projection), nodes.subList(index,minOf(nodes.size,index+220)).map(::point))
+        val index=route.getCurrentRoute()
+        val endpoint=if(index==0)1 else index
+        val anchor=if(endpoint in 1 until nodes.size) {
+            val a=point(nodes[endpoint-1]);val b=point(nodes[endpoint])
+            val projected=projection?.let(::point)?.takeIf { index>0&&RouteGeometry.onSegment(it,a,b) }
+            projected ?: fix?.let { RouteGeometry.projectOnSegment(point(it),a,b,15.0) }
         } else null
+        val ahead=if(anchor!=null)nodes.subList(endpoint,minOf(nodes.size,endpoint+220)).map(::point) else emptyList()
+        val mapBearing=if(anchor!=null)RouteGeometry.routeBearing(anchor,ahead) else null
+        val preview=if(anchor!=null)RouteGeometry.preview(anchor,ahead,mapBearing) else null
+        val geometryStatus="index=$index nodes=${nodes.size} matched=${anchor!=null} segments=${preview?.segments?.size ?: 0}"
+        if(geometryStatus!=lastGeometryReport){NavDiagnostics.log("OSMAND_GEOMETRY $geometryStatus");lastGeometryReport=geometryStatus}
         if(helper.getRoute() !== route || helper.isRouteBeingCalculated() || helper.isDeviatedFromRoute())
             return status(State.REROUTE,"Route changed during sample",sdkSim,true,profile)
         val immediate=distance==0 && next.imminent==0
@@ -213,7 +223,7 @@ class OsmAndRouteReader(private val app: OsmandApplication, private val gps: Gps
         return EngineReading(snapshot,if(sdkSim)"TEST — OsmAnd route simulation" else "Live OsmAnd route",
             OsmAndFields.label(m),road,nextRoad,lanes,profile,
             "${System.identityHashCode(route)}:${info.routePointOffset}:${info.routeEndPointOffset}:${m.name}:${exit ?: "-"}",true,
-            if(preview!=null&&projection!=null)point(projection) else null)
+            if(preview!=null)anchor else null, if(preview!=null)mapBearing else null)
     }
     private fun point(l: Location)=RouteGeometry.Point(l.getLatitude(),l.getLongitude())
     private fun roundShape(nodes:List<Location>,i:RouteDirectionInfo): Maneuver {

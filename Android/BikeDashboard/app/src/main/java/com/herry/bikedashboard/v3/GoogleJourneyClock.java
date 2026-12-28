@@ -6,7 +6,7 @@ import static com.herry.bikedashboard.v3.V3Protocol.*;
 public final class GoogleJourneyClock {
  private GoogleJourneyClock(){}
  public static Snapshot complete(Snapshot s,long sourceWall,long nowWall){
-  if(s.state!=State.ACTIVE)return s;
+  if(s.state!=State.ACTIVE||s.held)return s;
   Integer eta=s.etaMinute,seconds=s.remainingSeconds;
   if(eta==null&&seconds!=null&&seconds<=12*3600&&sourceWall>0&&nowWall-sourceWall>=0&&nowWall-sourceWall<=120_000){
    Calendar c=Calendar.getInstance();c.setTimeInMillis(sourceWall+seconds*1000L);

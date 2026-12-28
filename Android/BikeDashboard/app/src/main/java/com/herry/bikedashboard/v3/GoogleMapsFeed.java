@@ -54,7 +54,24 @@ public final class GoogleMapsFeed {
     private static String laneClause(String s){Matcher m=rx("^(?:use|keep to|stay in) (?:the )?(.{1,50}? lanes?)\\s+to\\s+(.+)$").matcher(s);return m.matches()?m.group(2):s;}
     public static Maneuver maneuver(String x){
         String s=laneClause(identity(x));
-        if(starts(s,"at the roundabout","at roundabout","enter the roundabout","enter roundabout","at the traffic circle","exit the roundabout","leave the roundabout","take the roundabout","go straight through the roundabout","continue straight through the roundabout","go straight at the roundabout","turn left at the roundabout","turn right at the roundabout") || rx("^take (?:the )?(?:\\d+(?:st|nd|rd|th)?|first|second|third|fourth|fifth|sixth) exit (?:at|from|of) (?:the )?roundabout\\b").matcher(s).find())return Maneuver.RB;
+        if(rx("^(?:(?:go|continue|proceed) straight(?: ahead)? (?:through|at|across) (?:the )?(?:roundabout|traffic circle)|(?:turn|bear) (?:slightly |sharply )?(?:left|right) at (?:the )?(?:roundabout|traffic circle)|(?:take|use) (?:the )?(?:[0-9]{1,3}(?:st|nd|rd|th)?|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth) exit (?:at|from|of|on) (?:the )?(?:roundabout|traffic circle))\\b").matcher(s).find()||starts(s,"roundabout","traffic circle","at the roundabout","at roundabout","enter the roundabout","enter roundabout","at the traffic circle","exit the roundabout","leave the roundabout","take the roundabout","go straight through the roundabout","continue straight through the roundabout","go straight at the roundabout","turn left at the roundabout","turn right at the roundabout") || rx("^take (?:the )?(?:\\d+(?:st|nd|rd|th)?|first|second|third|fourth|fifth|sixth) exit (?:at|from|of) (?:the )?roundabout\\b").matcher(s).find())return Maneuver.RB;
+        // Side-specific motorway ramps/exits, including common "on the left"
+        // and keep/turn ... to take the ramp variants. Sharpness is not encoded
+        // for ramps on this version of the wire; retain the explicit side.
+        Matcher ramp=rx("^(?:take|use|enter|exit) (?:the |a )?(?:(left|right) )?(?:(on[- ]?ramp|off[- ]?ramp|ramp|exit))(?: (?:on|to) (?:the )?(left|right))?(?:$|[ ,.]| onto\\b)").matcher(s);
+        if(ramp.find()){
+            String side=ramp.group(1)!=null?ramp.group(1):ramp.group(3);
+            String type=lower(ramp.group(2));
+            boolean off=type.startsWith("off")||type.equals("exit")||s.startsWith("exit ");
+            if(side!=null)return off?("left".equalsIgnoreCase(side)?Maneuver.EL:Maneuver.ER):("left".equalsIgnoreCase(side)?Maneuver.RL:Maneuver.RR);
+            // Let existing exact numbered-exit and generic ramp cases handle this.
+        }
+        Matcher directedRamp=rx("^(?:turn|keep|bear) (?:(?:slightly|sharply) )?(left|right) (?:to take|to use|onto) (?:the |a )?(on[- ]?ramp|off[- ]?ramp|ramp|exit)\\b").matcher(s);
+        if(directedRamp.find()){
+            boolean left=directedRamp.group(1).equalsIgnoreCase("left");
+            boolean off=lower(directedRamp.group(2)).startsWith("off")||lower(directedRamp.group(2)).equals("exit");
+            return off?(left?Maneuver.EL:Maneuver.ER):(left?Maneuver.RL:Maneuver.RR);
+        }
         if(starts(s,"make a left u-turn","make a left u turn","u-turn left","u turn left"))return Maneuver.UL;
         if(starts(s,"make a right u-turn","make a right u turn","u-turn right","u turn right"))return Maneuver.UR;
         if(rx("^(?:(?:make|take) (?:a )?)?u[- ]turn\\b").matcher(s).find())return Maneuver.U;
@@ -64,8 +81,8 @@ public final class GoogleMapsFeed {
         if(starts(s,"turn slightly right","turn slight right","slight right","bear right"))return Maneuver.SR;
         if(starts(s,"turn left","take a left","make a left"))return Maneuver.L;
         if(starts(s,"turn right","take a right","make a right"))return Maneuver.R;
-        if(starts(s,"take the left fork","fork left","take left fork"))return Maneuver.FL;
-        if(starts(s,"take the right fork","fork right","take right fork"))return Maneuver.FR;
+        if(starts(s,"take the left fork","fork left","take left fork","take the fork on the left"))return Maneuver.FL;
+        if(starts(s,"take the right fork","fork right","take right fork","take the fork on the right"))return Maneuver.FR;
         if(starts(s,"keep left","stay left","keep to the left"))return Maneuver.KL;
         if(starts(s,"keep right","stay right","keep to the right"))return Maneuver.KR;
         if(starts(s,"merge left","merge to the left"))return Maneuver.ML;
@@ -111,9 +128,86 @@ public final class GoogleMapsFeed {
     private static Integer exclusive(Collection<Integer> nums){Set<Integer> v=new HashSet<>();for(Integer n:nums)if(n!=null)v.add(n);return v.size()==1?v.iterator().next():null;}
     private static Integer duration(String x){try{Matcher m=DURATION.matcher(norm(x));if(!m.matches())return null;return (m.group(1)!=null?Integer.parseInt(m.group(1))*60+(m.group(2)==null?0:Integer.parseInt(m.group(2))):Integer.parseInt(m.group(3)))*60;}catch(Exception e){return null;}}
     private static Integer eta(String x){Matcher m=ETA.matcher(norm(x));if(!m.find())return null;int h=Integer.parseInt(m.group(1)),min=Integer.parseInt(m.group(2));String p=m.group(3);if(p!=null){if(h<1||h>12)return null;h=h%12+("pm".equalsIgnoreCase(p)?12:0);}return h<24&&min<60?h*60+min:null;}
-    private static String exit(String x){Matcher m=rx("\\b(?:take|use|at)\\s+(?:the\\s+)?(\\d{1,2})(?:st|nd|rd|th)?\\s+exit\\b|\\bexit (?:number )?(\\d{1,3}[a-z]?)\\b").matcher(x);String s=null;if(m.find())s=m.group(1)!=null?m.group(1):m.group(2);
-        if(s==null){String[] os={"first","second","third","fourth","fifth","sixth","seventh","eighth","ninth","tenth"};for(int i=0;i<os.length;i++)if(rx("\\b(?:take|use) (?:the )?"+os[i]+" exit\\b").matcher(x).find())s=""+(i+1);}
-        return s!=null&&s.toUpperCase(Locale.ROOT).matches("[1-9][0-9]{0,2}[A-Z]?")?s.toUpperCase(Locale.ROOT):null;}
+    private static final String ORDINAL="(?:[1-9][0-9]{0,2}(?:st|nd|rd|th)?|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth)";
+    private static String normalizedExit(String token){
+        String v=lower(token).replaceFirst("(?<=\\d)(?:st|nd|rd|th)$","");
+        String[] words={"first","second","third","fourth","fifth","sixth","seventh","eighth","ninth","tenth"};
+        for(int i=0;i<words.length;i++)if(words[i].equals(v))return ""+(i+1);
+        v=v.toUpperCase(Locale.ROOT);
+        return v.matches("[1-9][0-9]{0,2}[A-Z]?")?v:null;
+    }
+    private static String exit(String x){
+        Set<String> numbers=new HashSet<>();
+        Matcher m=rx("\\b("+ORDINAL+")\\s+exit\\b|\\bexit\\s+(?:number\\s+|no\\.?\\s*)?([1-9][0-9]{0,2}[a-z]?)\\b").matcher(identity(x));
+        while(m.find()){
+            String v=normalizedExit(m.group(1)!=null?m.group(1):m.group(2));
+            if(v!=null)numbers.add(v);
+        }
+        return numbers.size()==1?numbers.iterator().next():null;
+    }
+    /** Explicit relative direction only. Never infer straight from exit 2. */
+    private static Maneuver roundShape(String instruction){
+        String s=laneClause(identity(instruction));
+        String circle="(?:the )?(?:roundabout|traffic circle)";
+        String direction="(straight(?: ahead)?|slightly left|slightly right|sharply left|sharply right|left|right|u[- ]turn)";
+        Matcher before=rx("^(?:(?:go|continue|proceed|turn|bear|take|make) (?:a )?)?"+direction+" (?:through|at|across|around|out of) "+circle+"\\b").matcher(s);
+        Matcher after=rx("^(?:(?:at|enter|exit|leave) "+circle+"|"+circle+")[, :–—-]*(?:(?:and )?(?:go|continue|proceed|turn|bear|take|make) (?:a )?)?"+direction+"(?=$|[ ,.·;])").matcher(s);
+        String d=before.find()?lower(before.group(1)):after.find()?lower(after.group(1)):null;
+        if(d==null&&rx("^(?:(?:at|enter) "+circle+"[, :–—-]*)(?:take|use) (?:the )?"+ORDINAL+" exit straight ahead(?=$|[ ,.·;])").matcher(s).find())d="straight";
+        if(d==null)return Maneuver.UNKNOWN;
+        if(d.startsWith("straight"))return Maneuver.S;
+        if(d.equals("left"))return Maneuver.L;if(d.equals("right"))return Maneuver.R;
+        if(d.equals("slightly left"))return Maneuver.SL;if(d.equals("slightly right"))return Maneuver.SR;
+        if(d.equals("sharply left"))return Maneuver.HL;if(d.equals("sharply right"))return Maneuver.HR;
+        return d.equals("u-turn")||d.equals("u turn")?Maneuver.U:Maneuver.UNKNOWN;
+    }
+    private static Circulation roundCirculation(String instruction){
+        String s=identity(instruction);
+        Matcher m=rx("^(?:(?:enter|exit|leave) (?:the )?(?:roundabout|traffic circle)|(?:at )?(?:the )?(?:roundabout|traffic circle))[, :–—-]*(?:(?:travel|go|continue) )?(counter[- ]?clockwise|clockwise)\\b").matcher(s);
+        if(!m.find())return Circulation.UNKNOWN;
+        return lower(m.group(1)).startsWith("counter")?Circulation.CCW:Circulation.CW;
+    }
+    private static boolean standaloneExit(String x){
+        return rx("^(?:(?:take|use) (?:the )?)?"+ORDINAL+" exit$|^(?:take (?:the )?)?exit (?:number )?[1-9][0-9]{0,2}[a-z]?$").matcher(identity(x)).matches();
+    }
+    private static Maneuver standaloneShape(String x){
+        String d=identity(x);
+        if(rx("^(?:(?:go|continue|proceed) )?straight(?: ahead)?$").matcher(d).matches())return Maneuver.S;
+        if(d.equals("turn left")||d.equals("bear left"))return Maneuver.L;
+        if(d.equals("turn right")||d.equals("bear right"))return Maneuver.R;
+        return Maneuver.UNKNOWN;
+    }
+    private static class RoundDetails {
+        final Set<String> exits=new HashSet<>();final Set<Maneuver> shapes=new HashSet<>();
+        void add(String x,boolean complementary){
+            String e=GoogleMapsFeed.exit(x);if(e!=null)exits.add(e);
+            Maneuver shape=complementary?standaloneShape(x):roundShape(x);
+            if(shape!=Maneuver.UNKNOWN)shapes.add(shape);
+        }
+        String exit(){return exits.size()==1?exits.iterator().next():null;}
+        Maneuver shape(){return shapes.size()==1?shapes.iterator().next():Maneuver.UNKNOWN;}
+    }
+    private static RoundDetails roundDetails(String main,Fields f,List<List<String>> notificationCards,List<List<String>> screenCards){
+        RoundDetails out=new RoundDetails();out.add(main,false);
+        for(String x:Arrays.asList(f.title,f.text)){
+            if(identity(x).equals(identity(main)))out.add(x,false);
+            else if(!THEN.matcher(norm(x)).find()&&(standaloneExit(x)||
+                (identity(main).matches("(?:(?:at|enter|exit|leave) )?(?:the )?(?:roundabout|traffic circle)")&&standaloneShape(x)!=Maneuver.UNKNOWN)))out.add(x,true);
+        }
+        for(List<List<String>> groups:Arrays.asList(notificationCards,screenCards))if(groups!=null)
+            for(List<String> card:groups){
+                if(card.size()<1||card.size()>6)continue;
+                boolean matched=false,safe=true;
+                for(String x:card){
+                    if(THEN.matcher(norm(x)).find()||lower(x).startsWith("then ")){safe=false;break;}
+                    if(identity(x).equals(identity(main))){matched=true;continue;}
+                    if(maneuver(x)!=Maneuver.UNKNOWN&&!standaloneExit(x)){safe=false;break;}
+                    if(duration(x)!=null||lower(x).contains("remaining")){safe=false;break;}
+                }
+                if(matched&&safe)for(String x:card)if(standaloneExit(x))out.add(x,true);
+            }
+        return out;
+    }
     private static Heading heading(String x){Matcher m=HEADER.matcher(identity(x));if(!m.find())return Heading.UNKNOWN;String s=m.group(1).replace("-","").replace(" ","").replace("north","n").replace("south","s").replace("east","e").replace("west","w").toUpperCase(Locale.ROOT);try{return Heading.valueOf(s);}catch(Exception e){return Heading.UNKNOWN;}}
     /** Target road, not a claim about the current road. */
     public static String roadOf(String x){
@@ -122,6 +216,10 @@ public final class GoogleMapsFeed {
         if(!m.find())return null;
         String r=m.group(1).replaceFirst("(?i)\\s+(?:now|in \\d+(?:[.,]\\d+)?\\s*(?:km|m))$","").trim();
         return r.isEmpty()?null:r;
+    }
+    private static Integer bareEta(String text){
+        Matcher m=rx("^([0-9]{1,2}):([0-9]{2})(?:\\s*(am|pm))?$").matcher(norm(text));
+        return m.matches()?eta("ETA "+norm(text)):null;
     }
     private static class Journey {
         Integer distance,seconds,arrival;
@@ -140,12 +238,21 @@ public final class GoogleMapsFeed {
         Matcher timeLabel=rx("(?:\\b(?:remaining time|time remaining|time left|remaining|time to destination)\\s*[: ]*(\\d{1,3}\\s*(?:h|hr|hrs|hours?)\\b(?:\\s*\\d{1,2}\\s*(?:m|min|mins|minutes?)\\b)?|\\d{1,4}\\s*(?:min|mins|minutes?)\\b)|(\\d{1,3}\\s*(?:h|hr|hrs|hours?)\\b(?:\\s*\\d{1,2}\\s*(?:m|min|mins|minutes?)\\b)?|\\d{1,4}\\s*(?:min|mins|minutes?)\\b)\\s*(?:remaining|left|to destination)\\b)").matcher(s);
         if(timeLabel.find())j.seconds=duration(timeLabel.group(1)!=null?timeLabel.group(1):timeLabel.group(2));
         List<Integer> ds=new ArrayList<>(),ts=new ArrayList<>();
+        int distanceParts=0, etaParts=0, timeParts=0; boolean clean=true; Integer bare=null;
         // Only an unmistakable pair of trip time + distance (or a labelled summary).
         for(String part:s.split("[·•|;]|,(?=\\s+)|\\s+\u2022\\s+")){
-            ds.add(match(DIST,part));ts.add(duration(part));
+            Integer pd=match(DIST,part),pt=duration(part);
+            ds.add(pd);ts.add(pt);
+            String atom=norm(part);
+            if(pd!=null)distanceParts++;
+            else if(ETA.matcher(atom).matches()&&eta(atom)!=null)etaParts++;
+            else if(pt!=null)timeParts++;
+            else if(bareEta(atom)!=null){if(bare!=null&&!bare.equals(bareEta(atom)))clean=false;bare=bareEta(atom);}
+            else if(!atom.isEmpty())clean=false;
         }
         Integer d=exclusive(ds),t=exclusive(ts);
-        if(d!=null&&t!=null){if(j.distance==null)j.distance=d;if(j.seconds==null)j.seconds=t;}
+        if(summaryField&&clean&&distanceParts==1&&etaParts==1&&j.distance==null)j.distance=d;
+        if(d!=null&&t!=null){if(j.distance==null)j.distance=d;if(j.seconds==null)j.seconds=t;if(clean&&distanceParts==1&&timeParts==1&&j.arrival==null)j.arrival=bare;}
         Matcher pair=rx("^(\\d{1,3}\\s*(?:h|hr|hrs|hours?)\\b(?:\\s*\\d{1,2}\\s*(?:m|min|mins|minutes?)\\b)?|\\d{1,4}\\s*(?:min|mins|minutes?)\\b)\\s*\\(?\\s*("+D+")\\s*\\)?(?:\\s*[·•,]\\s*(?:arrive|eta).*)?$").matcher(s);
         if(pair.matches()){
             Integer sec=duration(pair.group(1)),m=match(DIST,pair.group(2));
@@ -258,9 +365,9 @@ public final class GoogleMapsFeed {
         }
         String r=targetRoad==null?null:"To "+targetRoad;
         Matcher lm=rx("^(?:use|keep to|stay in) (?:the )?(.{1,50}? lanes?)\\s+to\\s+.+$").matcher(identity(main));String lane=lm.matches()?lm.group(1):null;
-        String e=Arrays.asList(Maneuver.RB,Maneuver.EX,Maneuver.EL,Maneuver.ER,Maneuver.RP,Maneuver.RL,Maneuver.RR).contains(man)?exit(main):null;
-        // No roundabout bearing/circulation or route geometry inferred from exit count.
-        Snapshot s=new Snapshot(State.ACTIVE,man,dist,left,seconds,arrival,e,r,next,lane,Maneuver.UNKNOWN,Circulation.UNKNOWN,Heading.UNKNOWN,immediate,false,null);
+        RoundDetails rd=man==Maneuver.RB?roundDetails(main,f,notificationCards,screenCards):null;
+        String e=rd!=null?rd.exit():Arrays.asList(Maneuver.EX,Maneuver.EL,Maneuver.ER,Maneuver.RP,Maneuver.RL,Maneuver.RR).contains(man)?exit(main):null;
+        Snapshot s=new Snapshot(State.ACTIVE,man,dist,left,seconds,arrival,e,r,next,lane,rd==null?Maneuver.UNKNOWN:rd.shape(),rd==null?Circulation.UNKNOWN:roundCirculation(main),Heading.UNKNOWN,immediate,false,null);
         return new Reading(s,main,source,conflict?"Conflicting distance evidence":dist==null?"Maneuver present; distance not exposed":"Live Maps instruction",conflict,targetRoad);
     }
     /** Age is the source publication age, not the polling/heartbeat age. */

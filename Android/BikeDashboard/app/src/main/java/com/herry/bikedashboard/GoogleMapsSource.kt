@@ -15,6 +15,8 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.FrameLayout
 import android.widget.TextView
 import com.herry.bikedashboard.v3.GoogleMapsFeed
+import com.herry.bikedashboard.v3.StationaryHold
+import com.herry.bikedashboard.v3.LastInstruction
 import com.herry.bikedashboard.v3.GoogleApproach
 import com.herry.bikedashboard.v3.GoogleJourneyClock
 import com.herry.bikedashboard.v3.V3Protocol
@@ -39,6 +41,8 @@ object GoogleMapsSource {
     private var anchorStamp:Long?=null
     private var lastReport=""
     private val approach=GoogleApproach()
+    private val stop=StationaryHold()
+    private val last=LastInstruction()
     fun connection(ready:Boolean) {
         listenerReady=ready
         if(!ready) clear()
@@ -64,13 +68,14 @@ object GoogleMapsSource {
         screenCards=groups;screenSeen=now
     }
     fun hasRoute()=publication!=null
-    fun clear() {approach.reset();publication=null;clearScreen();screenChange=0;lastMatchedScreenDistance=null;anchor=null;anchorStamp=null}
+    fun clear() {last.reset();stop.reset();approach.reset();publication=null;clearScreen();screenChange=0;lastMatchedScreenDistance=null;anchor=null;anchorStamp=null}
     fun publish(key:String,wall:Long,fields:GoogleMapsFeed.Fields,cards:List<List<String>>) {
         val old=publication
         // Polling the notification must not make an old instruction fresh.
         val signature=listOf(fields.title,fields.text,fields.critical,fields.sub,fields.summary,fields.expanded.toList(),cards)
         if(old!=null&&old.key==key&&old.stamp==wall&&old.signature==signature)return
         if(old!=null&&wall<old.stamp)return
+        if(old?.key!=key){last.reset();stop.reset();anchor=null;anchorStamp=null;approach.reset()}
         val now=SystemClock.elapsedRealtime()
         val wallNow=System.currentTimeMillis()
         // Same postTime can be reused by a live notification. Actual content
@@ -91,26 +96,38 @@ object GoogleMapsSource {
         val parsed=GoogleMapsFeed.parse(p.fields,p.cards,cards)
         val raw=parsed.snapshot
         val sample=gps.routeFix().location // optional motion guard, NOT required for Maps instructions
-        val stationary=sample?.let { it.hasSpeed()&&it.speed.isFinite()&&it.speed in 0f..0.8f }==true
+        if(sample==null)stop.reset()
+        else stop.observe(now,sample.elapsedRealtimeNanos/1_000_000L,sample.latitude,sample.longitude,
+            if(sample.hasSpeed())sample.speed else Float.NaN,
+            if(sample.hasAccuracy())sample.accuracy else Float.NaN,
+            if(android.os.Build.VERSION.SDK_INT>=26&&sample.hasSpeedAccuracy())sample.speedAccuracyMetersPerSecond else -1f)
         val sampleTime=if((parsed.source=="visible matching card"||(raw.turnMeters==null&&screenMissing&&cards.isNotEmpty()))&&screenChange>p.received)screenChange else p.received
         val age=now-sampleTime
         if(anchorStamp!=sampleTime){anchorStamp=sampleTime;anchor=sample?.takeIf { age in 0L..6000L }?.let { android.location.Location(it) }}
         val traveled=anchor?.let { a->sample?.distanceTo(a) }
         val meters=raw.turnMeters
         val beyond=meters!=null&&traveled!=null&&traveled>meters+maxOf(30f,meters*0.2f)&&age>=5000
+        val expired=GoogleMapsFeed.expired(raw,age,false)
+        val moving=sample?.let { it.hasSpeed()&&it.speed.isFinite()&&it.speed>=2f }==true
+        val gap=raw.state==State.WAIT&&(parsed.reason=="Maps navigation notification has no supported maneuver"||parsed.reason=="Unsupported Maps maneuver")
+        if(raw.state!=State.ACTIVE&&!gap){last.reset();approach.reset()}
+        if(beyond||parsed.distanceConflict||((expired||gap)&&moving))last.reset()
+        if(raw.state==State.ACTIVE&&!expired&&!beyond&&!parsed.distanceConflict)last.remember(p.key,raw,sampleTime,now)
+        val previous=if((raw.state==State.ACTIVE&&expired)||gap)last.fallback(p.key,now,stop.confirmed(now),moving,beyond,parsed.distanceConflict) else null
+        val held=previous!=null
         val reason=when {
             beyond->"Phone has moved beyond the last reported turn distance"
-            GoogleMapsFeed.expired(raw,age,stationary)->"Maps instruction expired; waiting for a new publication"
+            expired&&!held->"Maps instruction expired; waiting for a new publication"
             else->null
         }
-        if(reason!=null)approach.reset()
-        val snap=if(reason==null)GoogleApproachResult(p.key,parsed,raw,sampleTime,now,p.sourceWall) else raw
-        val tag="${snap.state}/${snap.maneuver}/${snap.turnMeters}/${snap.immediate}/${snap.approaching}/${snap.etaMinute}/${snap.remainingMeters}/${snap.remainingSeconds}/${snap.road!=null}/${parsed.source}/$reason"
-        if(tag!=lastReport){NavDiagnostics.log("GOOGLE_READ state=${snap.state} maneuver=${snap.maneuver} distance=${snap.turnMeters} immediate=${snap.immediate} near=${snap.approaching} remaining=${snap.remainingMeters} seconds=${snap.remainingSeconds} eta=${snap.etaMinute} roadPresent=${snap.road!=null} source=${parsed.source} ageMs=$age reason=${reason ?: parsed.reason} screenGroups=${cards.size}");lastReport=tag}
+        if(reason!=null||held)approach.reset()
+        val snap=previous ?: if(reason==null)GoogleApproachResult(p.key,parsed,raw,sampleTime,now,p.sourceWall) else raw
+        val tag="${snap.state}/${snap.maneuver}/${snap.roundShape}/${snap.exit}/${snap.turnMeters}/${snap.immediate}/${snap.approaching}/${snap.held}/${snap.etaMinute}/${snap.remainingMeters}/${snap.remainingSeconds}/${snap.road!=null}/${parsed.source}/$reason"
+        if(tag!=lastReport){NavDiagnostics.log("GOOGLE_READ state=${snap.state} maneuver=${snap.maneuver} distance=${snap.turnMeters} immediate=${snap.immediate} near=${snap.approaching} held=${snap.held} stopConfirmed=${stop.confirmed(now)} moving=$moving gpsAvailable=${sample!=null} remaining=${snap.remainingMeters} seconds=${snap.remainingSeconds} eta=${snap.etaMinute} roundShape=${snap.roundShape} exit=${snap.exit} roadPresent=${snap.road!=null} source=${parsed.source} ageMs=$age reason=${reason ?: parsed.reason} screenGroups=${cards.size}");lastReport=tag}
         if(reason!=null)return inactive(State.STALE,reason,true)
-        return EngineReading(snap,"Google Maps: ${if(snap.approaching)"Near turn (last confirmed ≤50m)" else parsed.reason} (${parsed.source})",parsed.instruction,
-            null,parsed.targetRoad,snap.lane,"Google Maps",
-            "google:${snap.state}:${snap.maneuver}:${p.key.hashCode()}:${parsed.instruction.hashCode()}",true)
+        return EngineReading(snap,"Google Maps: ${if(snap.held)"LAST instruction — waiting for Maps update; verify phone" else if(snap.approaching)"Near turn (last confirmed ≤50m)" else parsed.reason} (${parsed.source})",if(snap.held)snap.maneuver.name else parsed.instruction,
+            null,if(snap.held)snap.road else parsed.targetRoad,snap.lane,"Google Maps",
+            "google:${snap.state}:${snap.maneuver}:${p.key.hashCode()}:${parsed.instruction.hashCode()}:${snap.held}",true)
     }
     private fun GoogleApproachResult(key:String,parsed:GoogleMapsFeed.Reading,raw:V3Protocol.Snapshot,evidence:Long,now:Long,wall:Long):V3Protocol.Snapshot {
         val withHint=approach.apply(key,parsed.instruction,raw,evidence,now,parsed.distanceConflict)
@@ -159,7 +176,7 @@ class GoogleNavigationListener:NotificationListenerService() {
         if(!posted&&n.key==lastKey&&n.postTime==lastStamp&&sig==lastFields)return
         lastFields=sig
         val baseline=GoogleMapsFeed.parse(f,emptyList(),emptyList())
-        val cards=if(baseline.snapshot.state==State.ACTIVE&&(baseline.snapshot.turnMeters==null||baseline.snapshot.remainingMeters==null||baseline.snapshot.remainingSeconds==null||baseline.snapshot.etaMinute==null||baseline.snapshot.road==null))
+        val cards=if(baseline.snapshot.state==State.ACTIVE&&(baseline.snapshot.turnMeters==null||baseline.snapshot.remainingMeters==null||baseline.snapshot.remainingSeconds==null||baseline.snapshot.etaMinute==null||baseline.snapshot.road==null||(baseline.snapshot.maneuver==V3Protocol.Maneuver.RB&&(baseline.snapshot.exit==null||baseline.snapshot.roundShape==V3Protocol.Maneuver.UNKNOWN))))
             readRemoteCards(note) else emptyList()
         if(n.postTime>removedStamp){removedKey=null;removedStamp=Long.MIN_VALUE};lastKey=n.key;lastStamp=n.postTime;GoogleMapsSource.publish(n.key,n.postTime,f,cards)
     }

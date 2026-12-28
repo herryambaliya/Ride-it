@@ -1,0 +1,15 @@
+warning: [options] system modules path not set in conjunction with -source 11
+1 warning
+PASS: 46 Google navigation, distance evidence, stale state and V301 transport checks
+PASS 59 ride-fix assertions: NOW variants, NEAR expiry, conflicting turns, journey fields, course-up geometry and wire frames.
+RIDE-IT V3.2 READY
+V3 SNAPSHOT COMMITTED: ACTIVE R distance=-1 NEAR=1 HELD=0 TEST=0
+LOCAL MAP COMMITTED: roads=1 route=0
+PASS: combined screen/large-arrow fallback, all 33 maneuver symbols, distance bounds, NEAR frame, heading-up frame and route match checks.
+PASS 35 navigation reliability assertions (stationary safety, summary parsing, route geometry, wire flags).
+RIDE-IT V3.2 READY
+V3 SNAPSHOT COMMITTED: ACTIVE R distance=50 NEAR=0 HELD=0 TEST=0
+V3 SNAPSHOT COMMITTED: ACTIVE R distance=-1 NEAR=0 HELD=1 TEST=0
+NAV STATE: IDLE
+V3 SNAPSHOT COMMITTED: IDLE  distance=-1 NEAR=0 HELD=0 TEST=0
+PASS: real route page entry/exit, unavailable page skip, timeout/disconnect/test suppression, LAST and IDLE wire snapshots.

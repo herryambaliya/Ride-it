@@ -281,8 +281,8 @@ class MainActivity : ComponentActivity() {
             if(running) command("CONFIG")
         }
         Column(Modifier.fillMaxSize().systemBarsPadding().verticalScroll(rememberScrollState()).padding(20.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
-            Text("New Bike Dashboard V3.1",style=MaterialTheme.typography.headlineMedium)
-            Text("Google Maps first • verify live navigation before riding",style=MaterialTheme.typography.bodySmall)
+            Text("Ride-it V3.2.1",style=MaterialTheme.typography.headlineMedium)
+            Text("Actual route mode recommended • verify navigation before riding",style=MaterialTheme.typography.bodySmall)
             Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) { Text(if(connected) "Connected" else "Not connected",style=MaterialTheme.typography.titleLarge); Text(status); Text("Service: ${if(running) "Running" else "Stopped"}"); Text("Phone battery: $battery"); Text("Last BLE write: $packet"); Text("Last navigation BLE write: $navWrite") } }
             Button(onClick={connect()},enabled=!running,modifier=Modifier.fillMaxWidth()) { Text("Scan & Connect") }
             OutlinedButton(onClick={command("STOP")},enabled=running,modifier=Modifier.fillMaxWidth()) { Text("Disconnect & Stop Service") }
@@ -290,11 +290,13 @@ class MainActivity : ComponentActivity() {
                 Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
                     Text("Navigation source",style=MaterialTheme.typography.titleLarge)
                     Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                        FilterChip(selected=provider=="GOOGLE",onClick={selectProvider("GOOGLE")},label={Text("Google Maps")})
-                        FilterChip(selected=provider=="OSMAND",onClick={selectProvider("OSMAND")},label={Text("OsmAnd")})
+                        FilterChip(selected=provider=="GOOGLE",onClick={selectProvider("GOOGLE")},label={Text("Google turns")})
+                        FilterChip(selected=provider=="OSMAND",onClick={selectProvider("OSMAND")},label={Text("Actual route")})
                     }
                     if(provider=="GOOGLE"){
-                        Text("Search and start the route in the real Google Maps app. No link import or separate route calculation required.")
+                        Text("Google Maps: turn instructions only; exact route and total distance may be unavailable.")
+                        Text("For the highlighted route and full journey distance, stop Google navigation and select Actual route.")
+                        OutlinedButton(onClick={selectProvider("OSMAND");openMap()},modifier=Modifier.fillMaxWidth()){Text("Choose destination on offline route map")}
                         Button(onClick={
                             DashboardState.googleMuted.value=false
                             if(running)command("PROVIDER")
@@ -318,7 +320,11 @@ class MainActivity : ComponentActivity() {
                         if(googleMuted)Button(onClick={DashboardState.googleMuted.value=false;if(running)command("PROVIDER")}){Text("Resume dashboard guidance")}
                         else OutlinedButton(onClick={stopRoute()}){Text("Pause dashboard guidance")}
                         Text("End real navigation in Google Maps itself. The dashboard does not control Maps. Keep the Maps app as your navigation authority.",style=MaterialTheme.typography.bodySmall)
-                    } else Text("OsmAnd is a separate route and must be your navigation authority when selected. Its earlier device GPS issue remains under test.")
+                    } else {
+                        Text("Actual route mode (OsmAnd): use this map as your navigation authority. No Google link needed.")
+                        Button(onClick={openMap()},modifier=Modifier.fillMaxWidth()){Text("Open route map — select destination")}
+                        OutlinedButton(onClick={openMap(true)},modifier=Modifier.fillMaxWidth()){Text("Download regional offline map")}
+                    }
                 }
             }
             Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(7.dp)) {
@@ -337,7 +343,7 @@ class MainActivity : ComponentActivity() {
             if(provider=="OSMAND") Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
                     Text("Find destination",style=MaterialTheme.typography.titleLarge)
-                    Text("Search in Google Maps, then share your selected pin here. Routing stays in OsmAnd.")
+                    Text("Optional: import exact destination coordinates. Or select your destination directly on the offline route map above.")
                     Button(onClick={openGoogleMaps()},modifier=Modifier.fillMaxWidth()) { Text("Open Google Maps") }
                     OutlinedTextField(
                         value=destinationText,
@@ -379,10 +385,12 @@ class MainActivity : ComponentActivity() {
                     val n=engine.snapshot
                     if(n.state==State.ACTIVE){
                         Text(engine.instruction ?: n.maneuver.name,fontSize=26.sp)
-                        Text(if(n.immediate)"NOW" else if(n.approaching)"NEAR" else n.turnMeters?.let { "$it m" } ?: "Distance not reported",fontSize=32.sp)
+                        Text(if(n.held)"LAST — verify phone" else if(n.immediate)"NOW" else if(n.approaching)"NEAR" else n.turnMeters?.let { "$it m" } ?: "Distance not reported",fontSize=32.sp)
                         n.exit?.let { Text("Exit $it") }
                         if(n.roundShape.name!="UNKNOWN")Text("Roundabout exit direction: ${n.roundShape.name}")
-                        Text("Remaining: "+(n.remainingMeters?.let { String.format(Locale.US,"%.2f km",it/1000.0) } ?: "--"))
+                        Text("Remaining: "+(n.remainingMeters?.let { String.format(Locale.US,"%.2f km",it/1000.0) } ?: if(n.held)"Awaiting update" else if(provider=="GOOGLE")"Not supplied by Maps" else "Waiting for route"))
+                        Text(if(n.preview!=null&&!n.synthetic&&!n.held) "OLED route page available (OsmAnd route geometry)" else "OLED route page hidden — no verified live route geometry")
+                        if(n.held)Text("LAST instruction only — check phone for fresh guidance")
                         Text("Time: "+(n.remainingSeconds?.let { "${((it+59)/60)/60}h ${((it+59)/60)%60}m" } ?: "--"))
                         Text("ETA: "+(n.etaMinute?.let { String.format(Locale.US,"%02d:%02d",it/60,it%60) } ?: "--"))
                         if(provider=="GOOGLE")Text("Road to turn onto: "+(engine.nextRoad ?: "--")) else Text("Road: "+(engine.currentRoad ?: "--"))

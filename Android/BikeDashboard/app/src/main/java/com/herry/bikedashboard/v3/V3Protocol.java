@@ -44,7 +44,7 @@ public final class V3Protocol {
         public final State state; public final Maneuver maneuver, next, roundShape;
         public final Heading heading; public final Circulation circulation;
         public final Integer turnMeters, remainingMeters, remainingSeconds, etaMinute;
-        public final String exit, road, lane; public final boolean synthetic, immediate, approaching;
+        public final String exit, road, lane; public final boolean synthetic, immediate, approaching, held;
         public final Preview preview;
         /** etaMinute is local minutes after midnight, supplied from a timestamp in phone timezone. */
         public Snapshot(State state,Maneuver maneuver,Integer turnMeters,Integer remainingMeters,
@@ -57,6 +57,12 @@ public final class V3Protocol {
                         Integer remainingSeconds,Integer etaMinute,String exit,String road,Maneuver next,
                         String lane,Maneuver roundShape,Circulation circulation,Heading heading,
                         boolean immediate,boolean synthetic,Preview preview,boolean approaching) {
+            this(state,maneuver,turnMeters,remainingMeters,remainingSeconds,etaMinute,exit,road,next,lane,roundShape,circulation,heading,immediate,synthetic,preview,approaching,false);
+        }
+        public Snapshot(State state,Maneuver maneuver,Integer turnMeters,Integer remainingMeters,
+                        Integer remainingSeconds,Integer etaMinute,String exit,String road,Maneuver next,
+                        String lane,Maneuver roundShape,Circulation circulation,Heading heading,
+                        boolean immediate,boolean synthetic,Preview preview,boolean approaching,boolean held) {
             check(state!=null&&maneuver!=null&&next!=null&&roundShape!=null&&circulation!=null&&heading!=null,"null enum");
             range(turnMeters,9_999_999,"turn distance");
             range(remainingMeters,9_999_999,"remaining distance");
@@ -77,6 +83,8 @@ public final class V3Protocol {
             this.road=displayText(road,15);this.next=next;this.lane=displayText(lane,15);
             this.roundShape=roundShape;this.circulation=circulation;this.heading=heading;
             check(!approaching||(active&&turnMeters==null&&!immediate),"near hint applicability");
+            check(!held||(active&&!synthetic&&!immediate&&!approaching&&turnMeters==null&&remainingMeters==null&&remainingSeconds==null&&etaMinute==null&&preview==null&&next==Maneuver.UNKNOWN&&lane==null),"held instruction cannot carry live guidance");
+            this.held=held;
             this.approaching=approaching;
             this.immediate=immediate;this.synthetic=synthetic;this.preview=preview;
         }
@@ -107,7 +115,7 @@ public final class V3Protocol {
         ByteArrayOutputStream b=new ByteArrayOutputStream();
         u8(b,3);u8(b,s.state.ordinal());u8(b,s.maneuver.ordinal());u8(b,s.next.ordinal());
         u8(b,s.roundShape.ordinal());u8(b,s.circulation.ordinal());u8(b,s.heading.ordinal());
-        u8(b,(s.synthetic?1:0)|(s.immediate?2:0)|(s.approaching?4:0));
+        u8(b,(s.synthetic?1:0)|(s.immediate?2:0)|(s.approaching?4:0)|(s.held?8:0));
         i32(b,s.turnMeters==null?-1:s.turnMeters);i32(b,s.remainingMeters==null?-1:s.remainingMeters);
         i32(b,s.remainingSeconds==null?-1:s.remainingSeconds);i16(b,s.etaMinute==null?-1:s.etaMinute);
         text(b,s.exit);text(b,s.road);text(b,s.lane);

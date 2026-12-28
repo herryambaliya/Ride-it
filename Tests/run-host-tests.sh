@@ -10,8 +10,14 @@ if [[ ! -d "$src" ]]; then
 fi
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-java "$tests/CompileCore.java" "$tmp" "$src/V3Protocol.java" "$src/V31Transport.java" "$src/RouteGeometry.java" "$src/GoogleMapsFeed.java" "$src/GoogleApproach.java" "$src/GoogleJourneyClock.java" "$src/LocalRoadGeometry.java" "$tests/GoogleFeedTests.java" "$tests/RideFixTests.java"
+java "$tests/CompileCore.java" "$tmp" "$src/V3Protocol.java" "$src/V31Transport.java" "$src/RouteGeometry.java" "$src/GoogleMapsFeed.java" "$src/GoogleApproach.java" "$src/GoogleJourneyClock.java" "$src/LocalRoadGeometry.java" "$tests/GoogleFeedTests.java" "$tests/RideFixTests.java" "$src/StationaryHold.java" "$tests/NavigationReliabilityTests.java" "$src/LastInstruction.java" "$tests/RideCompletionTests.java"
 java -ea -cp "$tmp" com.herry.bikedashboard.v3.GoogleFeedTests
 java -ea -cp "$tmp" com.herry.bikedashboard.v3.RideFixTests "$tmp/frames.txt"
 g++ -std=c++17 -I "$tests/firmware" -I "$firm" "$tests/ride_render.cpp" -o "$tmp/ride_render"
 "$tmp/ride_render" "$tmp/frames.txt"
+java -ea -cp "$tmp" com.herry.bikedashboard.v3.NavigationReliabilityTests "$tmp/route32.txt"
+g++ -std=c++17 -I "$tests/firmware" -I "$firm" "$tests/navigation_reliability.cpp" -o "$tmp/navigation_reliability"
+"$tmp/navigation_reliability" "$tmp/route32.txt"
+java -ea -cp "$tmp" com.herry.bikedashboard.v3.RideCompletionTests "$tmp/route321.txt"
+g++ -std=c++17 -I "$tests/firmware" -I "$firm" "$tests/ride_completion.cpp" -o "$tmp/ride_completion"
+"$tmp/ride_completion" "$tmp/route321.txt"

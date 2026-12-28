@@ -29,7 +29,7 @@ class BikeApplication : OsmandApplication() {
         }
 
         Log.i("BikeNavigation",
-            "V31_RIDE_BOOT: onlinePhotosEnabled=${customization.isFeatureEnabled(ONLINE_PHOTOS_ID)}" +
+            "RIDEIT_V321_BOOT: onlinePhotosEnabled=${customization.isFeatureEnabled(ONLINE_PHOTOS_ID)}" +
                 " coilBuilderPresent=$coilPresent")
     }
 

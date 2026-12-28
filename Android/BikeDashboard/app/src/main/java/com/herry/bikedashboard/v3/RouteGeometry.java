@@ -26,15 +26,7 @@ public final class RouteGeometry {
         if(points==null||entry<=0||exit<entry||exit>=points.size()-1)return Maneuver.UNKNOWN;
         Point a=points.get(entry),b=points.get(exit);
         if(!a.valid()||!b.valid())return Maneuver.UNKNOWN;
-        Point before=null,after=null;
-        for(int i=entry-1;i>=0&&entry-i<=70;i--){
-            Point p=points.get(i);if(!p.valid())return Maneuver.UNKNOWN;
-            double d=distance(p,a);if(d>=10){if(d<=60)before=p;break;}
-        }
-        for(int i=exit+1;i<points.size()&&i-exit<=70;i++){
-            Point p=points.get(i);if(!p.valid())return Maneuver.UNKNOWN;
-            double d=distance(p,b);if(d>=10){if(d<=60)after=p;break;}
-        }
+        Point before=nearbyAlong(points,entry,-1,15),after=nearbyAlong(points,exit,1,15);
         if(before==null||after==null)return Maneuver.UNKNOWN;
         double d=norm(bearing(b,after)-bearing(before,a)),m=Math.abs(d);
         if(m<=25)return Maneuver.S;
@@ -43,21 +35,78 @@ public final class RouteGeometry {
         if(m<=115)return d<0?Maneuver.L:Maneuver.R;
         return d<0?Maneuver.HL:Maneuver.HR;
     }
+    /** Interpolate within genuine adjacent segments so sparse route vertices
+     * do not hide a known roundabout exit. Do not bridge missing vertices. */
+    private static Point nearbyAlong(List<Point> points,int index,int step,double wanted){
+        Point from=points.get(index);
+        double left=wanted;
+        for(int n=1;n<=70;n++){
+            int i=index+n*step;
+            if(i<0||i>=points.size())return null;
+            Point to=points.get(i);
+            if(to==null||!to.valid())return null;
+            double d=distance(from,to);
+            if(d>=left&&d>0){
+                double t=left/d,lon=from.lon+t*longitudeDelta(to.lon,from.lon);
+                if(lon>180)lon-=360;else if(lon< -180)lon+=360;
+                return new Point(from.lat+t*(to.lat-from.lat),lon);
+            }
+            left-=d;from=to;
+        }
+        return null;
+    }
     /** The point must be the engine's matched projection, followed by route vertices.
      * 6 metres/pixel; frame x=0..127, y=14..47; marker (64,31).
      * Clip each segment independently. Keep at most 12 visible segments, leaving
      * bandwidth for navigation fields. Never bridge a missing/clipped segment. */
     public static Preview preview(Point projection,List<Point> ahead) {
+        return preview(projection,ahead,null);
+    }
+    /** True if the supplied projection lies close to the matched route segment. */
+    public static boolean onSegment(Point p,Point a,Point b) {
+        if(p==null||a==null||b==null||!p.valid()||!a.valid()||!b.valid())return false;
+        double[] u=delta(a,p),v=delta(b,p);
+        double dx=v[0]-u[0],dy=v[1]-u[1],len=dx*dx+dy*dy;
+        double t=len==0?0:clamp(-(u[0]*dx+u[1]*dy)/len,0,1);
+        return Math.hypot(u[0]+t*dx,u[1]+t*dy)<=8;
+    }
+    /** Snap only to the engine-selected segment within the specified
+     * small tolerance, never search an unrelated road or alternate route. */
+    public static Point projectOnSegment(Point p,Point a,Point b,double maxMeters){
+        if(p==null||a==null||b==null||!p.valid()||!a.valid()||!b.valid()||!Double.isFinite(maxMeters)||maxMeters<0)return null;
+        double[] u=delta(a,p),v=delta(b,p);
+        double dx=v[0]-u[0],dy=v[1]-u[1],len=dx*dx+dy*dy;
+        if(len<0.01)return null;
+        double t=clamp(-(u[0]*dx+u[1]*dy)/len,0,1);
+        if(Math.hypot(u[0]+t*dx,u[1]+t*dy)>maxMeters)return null;
+        double lon=a.lon+t*longitudeDelta(b.lon,a.lon);
+        if(lon>180)lon-=360;else if(lon< -180)lon+=360;
+        return new Point(a.lat+t*(b.lat-a.lat),lon);
+    }
+    /** The next actual route segment points up. This is NOT a compass heading. */
+    public static Integer routeBearing(Point projection,List<Point> ahead){
+        if(projection==null||!projection.valid()||ahead==null)return null;
+        Point from=projection;
+        for(Point p:ahead){
+            if(p==null||!p.valid())return null;
+            if(distance(from,p)>=4)return Math.floorMod((int)Math.round(bearing(from,p)/10)*10,360);
+        }
+        return null;
+    }
+    public static Preview preview(Point projection,List<Point> ahead,Integer bearing){
         if(projection==null||!projection.valid()||ahead==null||ahead.isEmpty())return null;
+        double angle=Math.toRadians(bearing==null?0:bearing);
+        double c=Math.cos(angle),s=Math.sin(angle);
+        int markerY=bearing==null?31:40;
         ArrayList<Segment> result=new ArrayList<>();
-        double x=64,y=31,total=0;
+        double x=64,y=markerY,total=0;
         Point prev=projection;
         int count=0;
         for(Point p:ahead) {
             if(count++>=220||result.size()>=12||total>600||p==null||!p.valid())break;
             double step=distance(prev,p);
             if(!Double.isFinite(step))break;
-            double[] q=delta(p,projection);double nx=64+q[0]/6,ny=31-q[1]/6;
+            double[] q=delta(p,projection);double nx=64+(q[0]*c-q[1]*s)/6,ny=markerY-(q[0]*s+q[1]*c)/6;
             double[] clipped=clip(x,y,nx,ny);
             if(clipped!=null){
                 int x1=(int)Math.round(clipped[0]),y1=(int)Math.round(clipped[1]),x2=(int)Math.round(clipped[2]),y2=(int)Math.round(clipped[3]);
@@ -65,7 +114,7 @@ public final class RouteGeometry {
             }
             x=nx;y=ny;total+=step;prev=p;
         }
-        return result.isEmpty()?null:new Preview(64,31,result);
+        return result.isEmpty()?null:new Preview(64,markerY,result);
     }
     private static double[] clip(double x,double y,double nx,double ny) {
         double dx=nx-x,dy=ny-y,t0=0,t1=1;
