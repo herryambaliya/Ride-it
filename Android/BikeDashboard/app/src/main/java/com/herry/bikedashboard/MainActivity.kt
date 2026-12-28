@@ -49,13 +49,18 @@ class MainActivity : ComponentActivity() {
     }
     private fun receiveDestination(incoming: Intent?) {
         if(incoming==null || incoming.action!=Intent.ACTION_SEND) return
+        if(DashboardState.provider.value=="VALHALLA"&&ValhallaUiState.state.value.phase in setOf(ValhallaPhase.PREVIEW,ValhallaPhase.GUIDING,ValhallaPhase.CALCULATING,ValhallaPhase.REROUTING)){
+            destinationStatus="Stop or cancel the current Valhalla route before importing another destination. Share again afterward."
+            setIntent(Intent(this,MainActivity::class.java))
+            return
+        }
         cancelDestinationResolution()
         resolvedDestination=null
         val shared=runCatching { incoming.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString() }.getOrNull()
         val result=DestinationInput.parse(shared)
         if(result!=null) {
             destinationText=result.query
-            destinationStatus="Destination received. Tap Resolve destination."
+            destinationStatus="Destination received. Tap Resolve destination, or calculate if coordinates are already present."
         } else {
             destinationText=""
             destinationStatus="No supported single Maps link or coordinate pair. Copy the pin coordinates or one Maps link."
@@ -99,7 +104,7 @@ class MainActivity : ComponentActivity() {
             try {
                 val result=withContext(Dispatchers.IO) { DestinationInput.resolveWithTrace(dest) { line -> android.util.Log.i("BikeNavigation",line) } }
                 if(generation!=destinationGeneration) return@launch
-                android.util.Log.i("BikeNavigation","DEST_RESOLVE: status="+result.status+" redirects="+result.redirects)
+                NavDiagnostics.log("DEST_RESOLVE: status="+result.status+" redirects="+result.redirects)
                 val resolved=result.destination
                 if(resolved!=null && resolved.coordinates) showResolvedDestination(resolved)
                 else destinationStatus="Link not resolved: "+result.status+
@@ -120,6 +125,7 @@ class MainActivity : ComponentActivity() {
                     "Destination resolution failed: "+kind+
                         " | cause="+(e.cause?.javaClass?.simpleName ?: "none"))
                 if(generation==destinationGeneration) {
+                    NavDiagnostics.log("DEST_RESOLVE_FAILED $kind")
                     destinationStatus="Resolution failed: "+kind+
                         ". Copy link for browser, open it in Chrome, then paste the expanded URL or exact pin coordinates."
                 }
@@ -135,7 +141,10 @@ class MainActivity : ComponentActivity() {
     private fun showResolvedDestination(dest:DestinationInput.Result) {
         if(!dest.coordinates) return
         resolvedDestination=dest
-        destinationStatus="Exact coordinates ready. Press Preview motorcycle route."
+        if(DashboardState.provider.value=="VALHALLA") {
+            destinationText=dest.query.removePrefix("geo:")
+            destinationStatus="Exact coordinates ready. Verify the pin, then Calculate route."
+        } else destinationStatus="Exact coordinates ready. Press Preview motorcycle route."
     }
 
     private fun previewDestinationRoute() {
@@ -203,8 +212,9 @@ class MainActivity : ComponentActivity() {
         val requested=(required().toList()+listOf(Manifest.permission.ACCESS_FINE_LOCATION,Manifest.permission.ACCESS_COARSE_LOCATION)).distinct()
         if(requested.all { granted(it) }) startDashboard() else permissions.launch(requested.toTypedArray())
     }
-    private fun command(action:String, direction:String?=null) {
+    private fun command(action:String, direction:String?=null,networkConsent:Boolean=false,allowReroute:Boolean=false) {
         val i=Intent(this,DashboardService::class.java).setAction(action).putExtra("direction",direction)
+            .putExtra("networkConsent",networkConsent).putExtra("allowReroute",allowReroute)
         if(action=="STOP") stopService(i) else try { startForegroundService(i) } catch(e:Exception) { DashboardState.status.value="Cannot start service: ${e.message}" }
     }
     private fun openMap(download:Boolean=false) {
@@ -228,7 +238,7 @@ class MainActivity : ComponentActivity() {
     private fun stopRoute() {
         if(DashboardState.provider.value=="GOOGLE") DashboardState.googleMuted.value=true
         if(DashboardState.running.value)command("IDLE")
-        else if(DashboardState.provider.value=="GOOGLE") return
+        else if(DashboardState.provider.value=="GOOGLE"||DashboardState.provider.value=="VALHALLA") return
         else runCatching { (application as OsmandApplication).stopNavigation() }
             .onFailure { DashboardState.status.value="Unable to stop navigation: ${it.message}" }
     }
@@ -281,8 +291,8 @@ class MainActivity : ComponentActivity() {
             if(running) command("CONFIG")
         }
         Column(Modifier.fillMaxSize().systemBarsPadding().verticalScroll(rememberScrollState()).padding(20.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
-            Text("Ride-it V3.2.1",style=MaterialTheme.typography.headlineMedium)
-            Text("Actual route mode recommended • verify navigation before riding",style=MaterialTheme.typography.bodySmall)
+            Text("Ride-it V3.3 Navigation",style=MaterialTheme.typography.headlineMedium)
+            Text("Experimental Valhalla mode • verify before riding",style=MaterialTheme.typography.bodySmall)
             Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) { Text(if(connected) "Connected" else "Not connected",style=MaterialTheme.typography.titleLarge); Text(status); Text("Service: ${if(running) "Running" else "Stopped"}"); Text("Phone battery: $battery"); Text("Last BLE write: $packet"); Text("Last navigation BLE write: $navWrite") } }
             Button(onClick={connect()},enabled=!running,modifier=Modifier.fillMaxWidth()) { Text("Scan & Connect") }
             OutlinedButton(onClick={command("STOP")},enabled=running,modifier=Modifier.fillMaxWidth()) { Text("Disconnect & Stop Service") }
@@ -293,6 +303,7 @@ class MainActivity : ComponentActivity() {
                         FilterChip(selected=provider=="GOOGLE",onClick={selectProvider("GOOGLE")},label={Text("Google turns")})
                         FilterChip(selected=provider=="OSMAND",onClick={selectProvider("OSMAND")},label={Text("Actual route")})
                     }
+                    FilterChip(selected=provider=="VALHALLA",onClick={selectProvider("VALHALLA")},label={Text("Valhalla pilot")})
                     if(provider=="GOOGLE"){
                         Text("Google Maps: turn instructions only; exact route and total distance may be unavailable.")
                         Text("For the highlighted route and full journey distance, stop Google navigation and select Actual route.")
@@ -320,13 +331,31 @@ class MainActivity : ComponentActivity() {
                         if(googleMuted)Button(onClick={DashboardState.googleMuted.value=false;if(running)command("PROVIDER")}){Text("Resume dashboard guidance")}
                         else OutlinedButton(onClick={stopRoute()}){Text("Pause dashboard guidance")}
                         Text("End real navigation in Google Maps itself. The dashboard does not control Maps. Keep the Maps app as your navigation authority.",style=MaterialTheme.typography.bodySmall)
-                    } else {
+                    } else if(provider=="OSMAND") {
                         Text("Actual route mode (OsmAnd): use this map as your navigation authority. No Google link needed.")
                         Button(onClick={openMap()},modifier=Modifier.fillMaxWidth()){Text("Open route map — select destination")}
                         OutlinedButton(onClick={openMap(true)},modifier=Modifier.fillMaxWidth()){Text("Download regional offline map")}
+                    } else {
+                        Text("Valhalla motorcycle routing pilot. Stop Google Maps navigation and OsmAnd navigation/preview before using it.")
+                        Text("Route calculation uses the public online test service. Tracking of the calculated route is local; new routes and rerouting need internet.",style=MaterialTheme.typography.bodySmall)
                     }
                 }
             }
+            if(provider=="VALHALLA") ValhallaPanel(
+                running=running,gpsEnabled=gpsEnabled,destinationText=destinationText,
+                onDestinationChange={cancelDestinationResolution();resolvedDestination=null;destinationText=it.take(4096);destinationStatus=""},
+                openMaps={openGoogleMaps()},resolveDestination={findImportedDestination()},
+                cancelResolution={cancelDestinationResolution();destinationStatus="Resolution cancelled."},
+                resolving=destinationResolving,destinationStatus=destinationStatus,
+                openLink={openGoogleMaps(it)},
+                copyLink={link->
+                    val clipboard=getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                    clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Maps link",link))
+                    destinationStatus="Link copied. Open it in Chrome, then copy the expanded URL or exact pin coordinates."
+                },
+                plan={coords,automatic->command("VALHALLA_PLAN",coords,true,automatic)},
+                start={command("VALHALLA_START")},retry={command("VALHALLA_RETRY")},stop={stopRoute()}
+            )
             Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(7.dp)) {
                 Text("Real local road map",style=MaterialTheme.typography.titleLarge)
                 Row(horizontalArrangement=Arrangement.spacedBy(12.dp)) {
@@ -337,7 +366,7 @@ class MainActivity : ComponentActivity() {
                     Text(if(localMap)"Map layer enabled" else "Map layer off")
                 }
                 Text(mapStatus)
-                Text("Uses real nearby OSM roads, aligned with GPS travel direction when reliable. Google turn guidance is separate; its exact route is not available as geometry.",style=MaterialTheme.typography.bodySmall)
+                Text("Uses downloaded OSM roads, with or without active navigation. The OLED STREETS page shows only nearby roads and position. The main navigation view highlights an actual route only when its map matches. Google turns do not provide exact route geometry.",style=MaterialTheme.typography.bodySmall)
                 OutlinedButton(onClick={openMap(true)},modifier=Modifier.fillMaxWidth()){Text("Download offline regional map")}
             } }
             if(provider=="OSMAND") Card(Modifier.fillMaxWidth()) {
@@ -380,7 +409,7 @@ class MainActivity : ComponentActivity() {
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
                     Text("Current navigation",style=MaterialTheme.typography.titleLarge)
-                    Text(if(provider=="GOOGLE") "Google Maps • current active notification" else "OsmAnd • OpenStreetMap",style=MaterialTheme.typography.bodySmall)
+                    Text(when(provider){"GOOGLE"->"Google Maps • current active notification";"VALHALLA"->"Valhalla • motorcycle route (estimated guidance)";else->"OsmAnd • OpenStreetMap"},style=MaterialTheme.typography.bodySmall)
                     Text(engine.message)
                     val n=engine.snapshot
                     if(n.state==State.ACTIVE){
@@ -389,7 +418,7 @@ class MainActivity : ComponentActivity() {
                         n.exit?.let { Text("Exit $it") }
                         if(n.roundShape.name!="UNKNOWN")Text("Roundabout exit direction: ${n.roundShape.name}")
                         Text("Remaining: "+(n.remainingMeters?.let { String.format(Locale.US,"%.2f km",it/1000.0) } ?: if(n.held)"Awaiting update" else if(provider=="GOOGLE")"Not supplied by Maps" else "Waiting for route"))
-                        Text(if(n.preview!=null&&!n.synthetic&&!n.held) "OLED route page available (OsmAnd route geometry)" else "OLED route page hidden — no verified live route geometry")
+                        Text(if(n.preview!=null&&!n.synthetic&&!n.held) "OLED route page available (selected route geometry)" else "OLED route page hidden — no verified live route geometry")
                         if(n.held)Text("LAST instruction only — check phone for fresh guidance")
                         Text("Time: "+(n.remainingSeconds?.let { "${((it+59)/60)/60}h ${((it+59)/60)%60}m" } ?: "--"))
                         Text("ETA: "+(n.etaMinute?.let { String.format(Locale.US,"%02d:%02d",it/60,it%60) } ?: "--"))
@@ -404,7 +433,8 @@ class MainActivity : ComponentActivity() {
                     OutlinedButton(onClick={openMap(true)},modifier=Modifier.fillMaxWidth()) { Text("Download offline maps") }
                     OutlinedButton(onClick={stopRoute()},modifier=Modifier.fillMaxWidth(),enabled=engine.routeInProgress||!running||simulation.isNotBlank()) { Text("Stop map navigation") }
                     Text("Check Ride information for GPS readiness. Select a destination and press Start in the map. Connect the ESP32 first for OLED updates.",style=MaterialTheme.typography.bodySmall)
-                    } else Text("A missing value is not guessed. Google Maps does not provide route geometry through this feed.",style=MaterialTheme.typography.bodySmall)
+                    } else if(provider=="GOOGLE") Text("A missing value is not guessed. Google Maps does not provide route geometry through this feed.",style=MaterialTheme.typography.bodySmall)
+                    else Text("Valhalla progress is locally matched to the selected route. If GPS or the route match is uncertain, guidance is withheld.",style=MaterialTheme.typography.bodySmall)
                     if(simulation.isNotBlank()) Text(simulation)
                     Text("Phone compass: ${compass.label()}")
                     Text("Phone top edge reference; not bike orientation.",style=MaterialTheme.typography.bodySmall)

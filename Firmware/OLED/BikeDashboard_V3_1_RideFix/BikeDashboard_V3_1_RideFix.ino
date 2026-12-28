@@ -27,7 +27,7 @@ localmap::Frame localMap;
 uint32_t localMapReceived=0;
 bool v3Preview=false, v3Live=false;
 QueueHandle_t packets;
-enum Page { HOME, NAVIGATION, NAV_DETAILS, NAV_MORE, MAP, SPEED, TRIP, CONNECTION, SYSTEM, COUNT };
+enum Page { HOME, NAVIGATION, NAV_DETAILS, NAV_MORE, MAP, MAP_CONTEXT, STREET, SPEED, TRIP, CONNECTION, SYSTEM, COUNT };
 int page=HOME, battery=-1;
 bool charging=false, clockSynced=false, active=false, linkSeen=false;
 bool routeEngaged=false, autoNav=true, testMode=false, rideSeen=false, tripSeen=false, statsSeen=false;
@@ -50,7 +50,10 @@ void textAt(int x,int y,String s,int size=1){display.setTextSize(size);display.s
 void bt(int x,int y){display.drawLine(x+4,y,x+4,y+8,W);display.drawLine(x+4,y,x+8,y+3,W);display.drawLine(x+8,y+3,x,y+7,W);display.drawLine(x,y+1,x+8,y+5,W);display.drawLine(x+8,y+5,x+4,y+8,W);}
 void header(String s){textAt(1,1,testMode?String("TEST ")+s:s);if(connected.load()&&linkSeen){bt(79,0);if(battery>=0){display.drawRect(91,1,11,7,W);display.drawFastVLine(102,3,3,W);display.fillRect(93,3,battery*7/100,3,W);textAt(104,1,String(battery));}}else textAt(91,1,connected.load()?"WAIT":"OFF");display.drawFastHLine(0,11,128,W);}
 bool routePageAvailable();
-void dots(){bool route=routePageAvailable();int count=COUNT-(route?0:1),j=0;for(int i=0;i<COUNT;i++){if(i==MAP&&!route)continue;int x=64-(count-1)*4+j*8;if(i==page)display.fillCircle(x,61,2,W);else display.drawCircle(x,61,2,W);j++;}}
+bool streetPageAvailable();
+bool contextPageAvailable();
+bool pageAvailable(int p){return p==MAP?routePageAvailable():p==MAP_CONTEXT?contextPageAvailable():p==STREET?streetPageAvailable():true;}
+void dots(){int count=0,j=0;for(int i=0;i<COUNT;i++)if(pageAvailable(i))count++;for(int i=0;i<COUNT;i++){if(!pageAvailable(i))continue;int x=64-(count-1)*4+j*8;if(i==page)display.fillCircle(x,61,2,W);else display.drawCircle(x,61,2,W);j++;}}
 void clearDetails(){v3Preview=false;revision="";exitNumber="";roundShape="";circulation="";roadName="";nextDir="";laneInfo="";remainingMinutes=-1;immediate=false;approaching=false;eta="--:--";remaining="--";}
 void clearNav(String state){localMap=localmap::Frame{};localMapReceived=0;clearDetails();active=false;direction="";distanceText="--";eta="--:--";remaining="--";compassTarget="-";navState=state;}
 void clearRide(){compassDeg=-1;compassRef="-";speedKph=course=average=maximum=-1;tripMeters=tripSeconds=0;rideSeen=tripSeen=statsSeen=false;}
@@ -72,10 +75,16 @@ bool validState(String v){return v=="IDLE"||v=="REROUTE"||v=="ARRIVED"||v=="UNKN
 void setState(String state){
  bool ending=routeEngaged||navState=="ARRIVED";
  bool changed=navState!=state;
- clearNav(state);lastNav=millis();
+ // Repeated idle heartbeats do not invalidate an independent fresh street frame.
+ bool preserveStreet=state=="IDLE"&&navState=="IDLE"&&!testMode&&(localMap.source==1||localMap.source==3);
+ localmap::Frame oldStreet=preserveStreet?localMap:localmap::Frame{};
+ uint32_t oldStreetAt=localMapReceived;
+ clearNav(state);
+ if(preserveStreet){localMap=oldStreet;localMapReceived=oldStreetAt;}
+ lastNav=millis();
  if(state=="IDLE"||state=="ARRIVED"){
   routeEngaged=false;
-  if(state=="IDLE"&&ending&&(page==NAVIGATION||page==NAV_DETAILS||page==NAV_MORE||page==MAP))page=HOME;
+  if(state=="IDLE"&&ending&&(page==NAVIGATION||page==NAV_DETAILS||page==NAV_MORE||page==MAP||page==MAP_CONTEXT))page=HOME;
  }else if(state!="SOURCE"&&state!="UNKNOWN")engageRoute();
  if(changed)Serial.println(String("NAV STATE: ")+state);
 }
@@ -160,6 +169,9 @@ void applyV3(const bikev3::Snapshot &v){
  bool synthetic=(v.flags&1)!=0;
  if(synthetic!=testMode){testMode=synthetic;routeEngaged=false;clearRide();clearNav("IDLE");}
  if(v.state==bikev3::ACTIVE){
+  if(navState!="ACTIVE"||direction!=V3_DIR[v.maneuver]||exitNumber!=String(v.exit)){
+   localMap=localmap::Frame{};localMapReceived=0;
+  }
   clearDetails();
   String arrival="--:--";
   if(v.eta>=0&&v.eta<1440){int h=v.eta/60,m=v.eta%60;char tmp[6]={char('0'+h/10),char('0'+h%10),':',char('0'+m/10),char('0'+m%10),0};arrival=String(tmp);}
@@ -201,7 +213,28 @@ bool routePageAvailable(){
  for(uint8_t i=0;i<v3Snapshot.count;i++){const auto &s=v3Snapshot.segments[i];if(s.x1!=s.x2||s.y1!=s.y2)return true;}
  return false;
 }
-void stepPage(bool forward){page=(page+(forward?1:COUNT-1))%COUNT;if(page==MAP&&!routePageAvailable())page=(page+(forward?1:COUNT-1))%COUNT;}
+// Source 2 is the coherent route+roads frame. Its first visible route segment
+// originates at the projected marker (64,31 north-up or 64,40 course-up).
+// If this cannot be verified, do not show a position for that frame.
+int localMarkerY(){
+ if(localMap.source==1)return 31;
+ if(localMap.source==3)return 40;
+ if(localMap.source==2&&localMap.route>0){
+  const auto &s=localMap.segments[localMap.roads];
+  if(s.x1==64&&(s.y1==31||s.y1==40))return s.y1;
+ }
+ return -1;
+}
+bool streetPageAvailable(){
+ if(!connected.load()||!linkSeen||testMode||localMap.roads==0||localMarkerY()<0||uint32_t(millis()-localMapReceived)>7000)return false;
+ if(navState=="IDLE")return localMap.source==1||localMap.source==3;
+ return navState=="ACTIVE"&&active&&uint32_t(millis()-lastNav)<=9000;
+}
+// Dedicated map frame is self-contained, not paired with a newer turn arrow.
+// A route transition clears the old frame; stale maps expire. Never use
+// this page as evidence of the current maneuver or distance.
+bool contextPageAvailable(){return streetPageAvailable()&&localMap.source==2&&localMap.route>0&&routePageAvailable();}
+void stepPage(bool forward){do{page=(page+(forward?1:COUNT-1))%COUNT;}while(!pageAvailable(page));}
 void button(Button &b,bool forward){uint32_t n=millis();bool r=digitalRead(b.pin);if(r!=b.raw){b.raw=r;b.changed=n;}if(n-b.changed>=40&&r!=b.stable){b.stable=r;if(!r){b.pressed=n;b.held=false;}else if(!b.held){stepPage(forward);}}if(!b.stable&&!b.held&&n-b.pressed>=800){b.held=true;page=forward?NAVIGATION:HOME;}}
 // Glanceable navigation graphic, left region x=1..60, y=13..62.
 // Use neutral U-turn/roundabout symbols rather than inventing a turn side or exit.
@@ -491,7 +524,27 @@ void drawDedicatedRoute(){
  textAt(1,48,(String("LEFT ")+remaining).substring(0,21));
  textAt(1,56,"(c) OpenStreetMap");
 }
-void render(){if(page==MAP&&!routePageAvailable())page=NAVIGATION;display.clearDisplay();display.setTextColor(W);display.setTextWrap(false);
+void drawStreetPage(bool withRoute){
+ int my=localMarkerY();
+ textAt(1,1,withRoute?"ROUTE + ROADS":"STREETS");
+ textAt(96,1,my==40?"UP":"N UP");
+ display.drawFastHLine(0,11,128,W);
+ for(uint8_t i=0;i<localMap.roads;i++){
+  const auto &seg=localMap.segments[i];display.drawLine(seg.x1,seg.y1,seg.x2,seg.y2,W);
+ }
+ if(withRoute)for(uint8_t i=0;i<localMap.route;i++){
+  const auto &seg=localMap.segments[localMap.roads+i];
+  display.drawLine(seg.x1,seg.y1,seg.x2,seg.y2,W);
+  display.drawLine(seg.x1,(seg.y1<47?seg.y1+1:47),seg.x2,(seg.y2<47?seg.y2+1:47),W);
+  display.drawLine((seg.x1<127?seg.x1+1:127),seg.y1,(seg.x2<127?seg.x2+1:127),seg.y2,W);
+ }
+ display.fillCircle(64,my,3,B);
+ if(my==40)display.fillTriangle(64,my-4,60,my+4,68,my+4,W);
+ else display.fillCircle(64,my,2,W);
+ textAt(1,48,withRoute?(String("MAP ONLY RX ")+String(uint32_t(millis()-localMapReceived)/1000)+"s"):String("LAST POS - NO ROUTE"));
+ textAt(1,56,"(c) OpenStreetMap");
+}
+void render(){if(!pageAvailable(page))page=active?NAVIGATION:HOME;display.clearDisplay();display.setTextColor(W);display.setTextWrap(false);
  if(page==HOME){
   header("HOME");char t[8]="--:--",date[24]="Time not synced";clockStrings(t,date);
   if(theme==0){center(t,17,3);center(date,44);}
@@ -536,17 +589,21 @@ void render(){if(page==MAP&&!routePageAvailable())page=NAVIGATION;display.clearD
   }else navStatus();
  } else if(page==MAP){
   drawDedicatedRoute();
+ } else if(page==MAP_CONTEXT){
+  drawStreetPage(true);
+ } else if(page==STREET){
+  drawStreetPage(false);
  } else if(page==SPEED){header("SPEED");center(speedText(),16,3);center("km/h",40);center("Course: "+courseText(),49);dots();}
  else if(page==TRIP){header("TRIP");textAt(2,15,"DIST "+(tripSeen?meters(tripMeters):String("--")));textAt(2,26,"TIME "+tripTime());textAt(2,38,"AVG "+statText(average)+" km/h");textAt(2,49,"MAX "+statText(maximum)+" km/h");dots();}
  else if(page==CONNECTION){header("LINK");center(connected.load()?(linkSeen?"CONNECTED":"WAITING FOR DATA"):"PHONE OFFLINE",17);center(battery<0?"Battery: --":String("Battery: ")+battery+"%"+(charging?" CHG":""),28);center(clockSynced?"Clock synced":"Clock not synced",39);center(rideSeen&&speedKph>=0?"GPS speed valid":"GPS speed unavailable",49);dots();}
- else if(page==SYSTEM){header("SYSTEM");textAt(2,16,"Firmware: V3.2.1");textAt(2,27,"Uptime: "+String(millis()/1000)+"s");textAt(2,38,"RAM: "+String(ESP.getFreeHeap()/1024)+" KB");textAt(2,49,"Packets: "+String(rx));dots();}
+ else if(page==SYSTEM){header("SYSTEM");textAt(2,16,"Firmware: MAP+");textAt(2,27,"Uptime: "+String(millis()/1000)+"s");textAt(2,38,"RAM: "+String(ESP.getFreeHeap()/1024)+" KB");textAt(2,49,"Packets: "+String(rx));dots();}
  else {
   if(connected.load()&&linkSeen&&active)drawCombinedNavigation();
   else {header("NAV");navStatus();}
  }
  display.display();
 }
-void setup(){Serial.begin(115200);pinMode(25,INPUT_PULLUP);pinMode(26,INPUT_PULLUP);Wire.begin(21,22);if(!display.begin(0x3C,true)){Serial.println("OLED failed");while(true)delay(100);}display.setContrast(contrast);display.setTextColor(W);display.setTextWrap(false);setenv("TZ","IST-5:30",1);tzset();display.clearDisplay();center("WELCOME",3);center("HERRY",17,3);center("NEW BIKE DASH RIDE",49);display.display();boot=millis();packets=xQueueCreate(16,sizeof(Packet));if(!packets){while(true)delay(100);}BLEDevice::init("Bike_Dashboard_301");BLEDevice::setMTU(128);auto server=BLEDevice::createServer();server->setCallbacks(new ServerCB());auto service=server->createService(SERVICE_UUID);auto c=service->createCharacteristic(CHAR_UUID,BLECharacteristic::PROPERTY_WRITE|BLECharacteristic::PROPERTY_WRITE_NR);c->setCallbacks(new DataCB());service->start();auto adv=BLEDevice::getAdvertising();adv->addServiceUUID(SERVICE_UUID);adv->start();Serial.println("RIDE-IT V3.2.1 READY");}
+void setup(){Serial.begin(115200);pinMode(25,INPUT_PULLUP);pinMode(26,INPUT_PULLUP);Wire.begin(21,22);if(!display.begin(0x3C,true)){Serial.println("OLED failed");while(true)delay(100);}display.setContrast(contrast);display.setTextColor(W);display.setTextWrap(false);setenv("TZ","IST-5:30",1);tzset();display.clearDisplay();center("WELCOME",3);center("HERRY",17,3);center("NEW BIKE DASH RIDE",49);display.display();boot=millis();packets=xQueueCreate(16,sizeof(Packet));if(!packets){while(true)delay(100);}BLEDevice::init("Bike_Dashboard_301");BLEDevice::setMTU(128);auto server=BLEDevice::createServer();server->setCallbacks(new ServerCB());auto service=server->createService(SERVICE_UUID);auto c=service->createCharacteristic(CHAR_UUID,BLECharacteristic::PROPERTY_WRITE|BLECharacteristic::PROPERTY_WRITE_NR);c->setCallbacks(new DataCB());service->start();auto adv=BLEDevice::getAdvertising();adv->addServiceUUID(SERVICE_UUID);adv->start();Serial.println("RIDE-IT MAP+ READY");}
 // Only the old maneuver survives a short V3 transport interruption.
  // No route, no distance or NOW/NEAR flag, no refresh of the packet timestamp.
 void routeWatchdog(uint32_t n){
