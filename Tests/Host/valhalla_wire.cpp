@@ -23,8 +23,11 @@ int main(int argc,char**argv){
    page=STREET;render();
   }else if(f=="#idleHeartbeat"){
    assert(streetPageAvailable()&&page==STREET);render();
+  }else if(f=="#nonNavStreet"){
+   assert(streetPageAvailable()&&!contextPageAvailable()&&!routePageAvailable());
+   page=STREET;render();assert(page==STREET);
   }else if(f=="#newRoute"){
-   assert(!streetPageAvailable()&&routePageAvailable());
+   assert(streetPageAvailable()&&!contextPageAvailable()&&routePageAvailable());
   }else if(f=="#context"){
    assert(streetPageAvailable()&&contextPageAvailable()&&localMapUsable());
    page=MAP_CONTEXT;render();page=STREET;render();
@@ -40,10 +43,20 @@ int main(int argc,char**argv){
    render();assert(page==NAVIGATION);
   }else if(f=="#cleared"){
    assert(!contextPageAvailable()&&!streetPageAvailable()&&!routePageAvailable());
-   page=MAP;stepPage(true);assert(page==SPEED);
-   page=SPEED;stepPage(false);assert(page==NAV_MORE);
+   page=MAP;stepPage(true);assert(page==STREET);render();
+   assert(page==STREET);
+   bool waiting=false;for(const auto &label:display.printed)if(label=="WAITING FOR MAP")waiting=true;
+   assert(waiting);
+   parse(String("MSTAT|REGION"));render();
+   bool missing=false;for(const auto &label:display.printed)if(label=="NO REGIONAL MAP")missing=true;
+   assert(missing&&!streetPageAvailable());
+   parse(String("MSTAT|GPS"));render();
+   bool gps=false;for(const auto &label:display.printed)if(label=="WAITING FOR GPS")gps=true;
+   assert(gps);
+   stepPage(true);assert(page==SPEED);
+   stepPage(false);assert(page==STREET);stepPage(false);assert(page==NAV_MORE);
   }else if(f[0]=='^')parseLocalMap(reinterpret_cast<const uint8_t*>(f.data()),f.size());
   else parseAscii(reinterpret_cast<const uint8_t*>(f.data()),f.size());
  }
- std::cout<<"PASS: Valhalla route, independent streets/context, idle heartbeat, mismatched overlay fallback, expiry, page skipping and route cancellation."<<std::endl;
+ std::cout<<"PASS: Valhalla route, independent streets/context, idle/SOURCE/WAIT/GPS heartbeats, mismatched overlay fallback, expiry, permanent street-only page with waiting state, and route cancellation."<<std::endl;
 }

@@ -179,7 +179,9 @@ public final class ValhallaRoute {
         require(Double.isFinite(meters)&&meters>=0&&Double.isFinite(accuracy)&&accuracy>=0,"Invalid turn evidence");
         boolean arrival=maneuver==Maneuver.D||maneuver==Maneuver.DL||maneuver==Maneuver.DR;
         if(!arrival&&meters<=5&&accuracy<=10)return new TurnHint(0,true,false);
-        if(!arrival&&meters<=Math.min(15,Math.max(6,accuracy)))return new TurnHint(null,false,true);
+        // Give the rider an early, non-immediate approach hint, independent
+        // of meter-level GPS jitter. Do not extrapolate or change maneuver.
+        if(!arrival&&meters<=30)return new TurnHint(null,false,true);
         return new TurnHint(Math.max(1,(int)Math.round(meters)),false,false);
     }
     private static double clamp(double v,double lo,double hi){return Math.max(lo,Math.min(hi,v));}
@@ -221,12 +223,18 @@ public final class ValhallaRoute {
      * Only distinct monotonic real samples can count toward deviation/arrival. */
     public static final class Tracker {
         private final ValhallaRoute route;
+        private final double initialWindow;
         private Match accepted,last;
         private Point previousFix;
         private long lastStamp=-1;
         private int offCount,arrivalCount;
         private long offFirst=-1;
-        public Tracker(ValhallaRoute route){this.route=Objects.requireNonNull(route);}
+        public Tracker(ValhallaRoute route){this(route,90);}
+        public Tracker(ValhallaRoute route,double initialWindow){
+            this.route=Objects.requireNonNull(route);
+            require(Double.isFinite(initialWindow)&&initialWindow>=90&&initialWindow<=1500,"Invalid initial match window");
+            this.initialWindow=initialWindow;
+        }
         public Match update(Point fix,double accuracy,Double speed,Double heading,long stamp,long now) {
             if(fix==null||!fix.valid()||!Double.isFinite(accuracy)||accuracy<0||accuracy>35||stamp<0||now<stamp||now-stamp>6000)
                 return new Match(Match.Kind.GPS,accepted==null?0:accepted.progress,Double.NaN,null,-1,stamp);
@@ -239,7 +247,7 @@ public final class ValhallaRoute {
             boolean useHeading=moving&&heading!=null&&Double.isFinite(heading)&&heading>=0&&heading<360;
             double prior=accepted==null?0:accepted.progress;
             double since=accepted==null?0:(stamp-accepted.fixMs)/1000.0;
-            double advance=accepted==null?90:Math.min(350,Math.max(40,Math.min(70,speed==null||!Double.isFinite(speed)?25:Math.max(0,speed))*Math.max(dt,since)+35));
+            double advance=accepted==null?initialWindow:Math.min(350,Math.max(40,Math.min(70,speed==null||!Double.isFinite(speed)?25:Math.max(0,speed))*Math.max(dt,since)+35));
             double lo=accepted==null?0:Math.max(0,prior-16),hi=Math.min(route.meters,prior+advance);
             if(stopped&&accepted!=null&&previousFix!=null&&distance(fix,accepted.point)<=Math.max(12,accuracy+8)&&distance(fix,previousFix)<=12){
                 previousFix=fix;offCount=0;offFirst=-1;
@@ -273,7 +281,10 @@ public final class ValhallaRoute {
             if(candidates.isEmpty()){
                 arrivalCount=0;
                 // Distance-only evidence or reliable heading contradicting route.
-                boolean clear=bestDistance>Math.max(40,accuracy*1.5+14)||nearOpposite;
+                // With accurate GPS and confirmed movement, a persistent 23–32 m
+                // separation can be real deviation; poor fixes keep the old margin.
+                double deviationThreshold=moving&&accuracy<=12?Math.max(23,accuracy*2+8):Math.max(40,accuracy*1.5+14);
+                boolean clear=bestDistance>deviationThreshold||nearOpposite;
                 if(clear){
                     if(offCount==0||stamp-offFirst>12000){offCount=1;offFirst=stamp;}else offCount++;
                     last=new Match(offCount>=3&&stamp-offFirst>=1800?Match.Kind.OFF_ROUTE:Match.Kind.UNCERTAIN,prior,bestDistance,null,-1,stamp);

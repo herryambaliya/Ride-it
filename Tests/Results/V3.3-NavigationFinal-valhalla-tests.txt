@@ -1,0 +1,33 @@
+warning: [options] system modules path not set in conjunction with -source 11
+1 warning
+PASS 293 Valhalla route/decode/maneuver, stationary, GPS loss, ambiguity, deviation, arrival, near/roundabout and wire checks.
+RIDE-IT DESTINATION STREET READY
+V3 SNAPSHOT COMMITTED: ACTIVE RB distance=60 NEAR=0 HELD=0 TEST=0
+NAV STATE: GPS
+V3 SNAPSHOT COMMITTED: GPS  distance=-1 NEAR=0 HELD=0 TEST=0
+NAV STATE: REROUTE
+V3 SNAPSHOT COMMITTED: REROUTE  distance=-1 NEAR=0 HELD=0 TEST=0
+NAV STATE: IDLE
+V3 SNAPSHOT COMMITTED: IDLE  distance=-1 NEAR=0 HELD=0 TEST=0
+LOCAL MAP COMMITTED: roads=2 route=0
+V3 SNAPSHOT COMMITTED: IDLE  distance=-1 NEAR=0 HELD=0 TEST=0
+NAV STATE: SOURCE
+V3 SNAPSHOT COMMITTED: SOURCE  distance=-1 NEAR=0 HELD=0 TEST=0
+NAV STATE: WAIT
+V3 SNAPSHOT COMMITTED: WAIT  distance=-1 NEAR=0 HELD=0 TEST=0
+NAV STATE: GPS
+V3 SNAPSHOT COMMITTED: GPS  distance=-1 NEAR=0 HELD=0 TEST=0
+NAV STATE: IDLE
+V3 SNAPSHOT COMMITTED: IDLE  distance=-1 NEAR=0 HELD=0 TEST=0
+V3 SNAPSHOT COMMITTED: ACTIVE RB distance=60 NEAR=0 HELD=0 TEST=0
+LOCAL MAP COMMITTED: roads=2 route=6
+V3 SNAPSHOT COMMITTED: ACTIVE RB distance=55 NEAR=0 HELD=0 TEST=0
+V3 SNAPSHOT COMMITTED: ACTIVE RB distance=-1 NEAR=1 HELD=0 TEST=0
+NAV STATE: REROUTE
+V3 SNAPSHOT COMMITTED: REROUTE  distance=-1 NEAR=0 HELD=0 TEST=0
+Accepted: MSTAT|REGION
+Accepted: MSTAT|GPS
+PASS: Valhalla route, independent streets/context, idle/SOURCE/WAIT/GPS heartbeats, mismatched overlay fallback, expiry, permanent street-only page with waiting state, and route cancellation.
+warning: [options] system modules path not set in conjunction with -source 11
+1 warning
+PASS 22 destination-link assertions (explicit pin, redirect simulation, origin/camera rejection, unsupported host).

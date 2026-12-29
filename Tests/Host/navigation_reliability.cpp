@@ -6,7 +6,7 @@
 int main(int argc,char**argv){
  assert(argc==2);
  setup();connected.store(true);resetSession();
- page=NAV_MORE;stepPage(true);assert(page==SPEED);stepPage(false);assert(page==NAV_MORE);
+ page=NAV_MORE;stepPage(true);assert(page==STREET);render();stepPage(true);assert(page==SPEED);stepPage(false);assert(page==STREET);stepPage(false);assert(page==NAV_MORE);
  std::ifstream in(argv[1]);std::string f;
  bool routeChecked=false,heldChecked=false;
  while(std::getline(in,f)){
@@ -15,7 +15,7 @@ int main(int argc,char**argv){
    page=NAV_MORE;stepPage(true);assert(page==MAP);render();
    fakeTime+=9001;assert(!routePageAvailable());render();assert(page==NAVIGATION);
    lastNav=millis();assert(routePageAvailable());
-   page=SPEED;stepPage(false);assert(page==MAP);
+   page=SPEED;stepPage(false);assert(page==STREET);stepPage(false);assert(page==MAP);
    testMode=true;assert(!routePageAvailable());testMode=false;
    connected.store(false);assert(!routePageAvailable());connected.store(true);
    assert(routePageAvailable());routeChecked=true;continue;

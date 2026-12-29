@@ -45,6 +45,25 @@ class DashboardService : Service() {
     private var mapMode=""
     private var mapRevision=""
     private var mapBusy=false
+    private var lastMapStatus=""
+    private var lastMapStatusAt=0L
+    private fun mapStatus(value:String,now:Long) {
+        DashboardState.localMapStatus.value=value
+        if(value!=lastMapStatus||now-lastMapStatusAt>=10000L){
+            NavDiagnostics.log("LOCAL_MAP_STATUS $value")
+            val code=when {
+                value=="Local map off"->"OFF"
+                value.startsWith("GPS unavailable")->"GPS"
+                value=="Download offline regional map"->"REGION"
+                value=="No local roads found"->"ROADS"
+                value.startsWith("Map read:")||value.startsWith("Map SDK")||value=="Map edge unavailable"->"READ"
+                value.startsWith("OSM roads:")->"READY"
+                else->"UPDATE"
+            }
+            if(::ble.isInitialized&&DashboardState.connected.value)ble.send("MSTAT|$code")
+            lastMapStatus=value;lastMapStatusAt=now
+        }
+    }
     private var lastMapBearing:Int?=null
     private var lastMapBearingAt=0L
     private var lastMapBearingFix:android.location.Location?=null
@@ -68,27 +87,30 @@ class DashboardService : Service() {
         val enabled=DashboardState.localMapEnabled.value
         val provider=DashboardState.provider.value
         val active=live.snapshot.state==V3Protocol.State.ACTIVE&&!live.snapshot.held
-        val idle=live.snapshot.state==V3Protocol.State.IDLE&&!live.routeInProgress
-        val mode=if(!enabled||testing||(!active&&!idle))"" else if(active)provider else "STREET:$provider"
-        val revisionKey=if(mode.isNotEmpty()&&active&&provider!="GOOGLE")live.revision else ""
+        // Standalone streets follow real phone GPS, not navigation state.
+        val checked=gps.routeFix()
+        val fix=checked.location
+        val candidateRoute=fix!=null&&fix.hasAccuracy()&&fix.accuracy<=35f&&active&&(provider=="OSMAND"||provider=="VALHALLA")&&
+            !live.snapshot.preview?.segments.isNullOrEmpty()&&live.mapAnchor!=null
+        val mode=if(!enabled||testing)"" else if(candidateRoute)"ROUTE:$provider" else "STREET:$provider"
+        val revisionKey=if(mode.startsWith("ROUTE:"))live.revision else ""
         if(mode!=mapMode||revisionKey!=mapRevision){
             mapMode=mode;mapRevision=revisionKey;lastMapBearing=null;lastMapBearingAt=0;lastMapBearingFix=null;clearLocalMap()
         }
         if(mode.isEmpty()){
-            DashboardState.localMapStatus.value=if(!enabled)"Local map off" else if(testing)"Local map disabled during test" else "Waiting for a fresh location/map view"
+            mapStatus(if(!enabled)"Local map off" else "Local map paused during bench test",now)
             return
         }
-        val fix=gps.routeFix().location
-        if(fix==null||!fix.hasAccuracy()||fix.accuracy>35f){
-            DashboardState.localMapStatus.value="Need fresh precise phone GPS for local map"
+        if(fix==null||!fix.hasAccuracy()){
+            mapStatus("GPS unavailable: "+checked.reason,now)
             if(mapAttempt!=0L){clearLocalMap()}
             return
         }
-        val actualRoute=active&&(provider=="OSMAND"||provider=="VALHALLA")&&live.snapshot.preview!=null&&live.mapAnchor!=null
+        val actualRoute=candidateRoute
         val route=if(actualRoute)live.snapshot.preview?.segments else null
         val anchor=if(actualRoute)live.mapAnchor else RouteGeometry.Point(fix.latitude,fix.longitude)
         if(anchor==null||(actualRoute&&route.isNullOrEmpty())){
-            DashboardState.localMapStatus.value="Waiting for authoritative route geometry"
+            mapStatus("Waiting for authoritative route geometry",now)
             if(mapAttempt!=0L)clearLocalMap()
             return
         }
@@ -107,18 +129,19 @@ class DashboardService : Service() {
                 if(epoch!=mapEpoch||!DashboardState.connected.value||!DashboardState.localMapEnabled.value||DashboardState.provider.value!=provider)return@launch
                 val current=DashboardState.engine.value
                 val latest=gps.routeFix().location
-                val validState=if(active)current.snapshot.state==V3Protocol.State.ACTIVE&&!current.snapshot.held
-                    else current.snapshot.state==V3Protocol.State.IDLE&&!current.routeInProgress
-                if(!validState||latest==null||latest.distanceTo(fix)>25f||SystemClock.elapsedRealtime()-now>5000L){
-                    DashboardState.localMapStatus.value="Waiting for fresh local map"
+                val validState=!current.snapshot.synthetic&&(!actualRoute||
+                    (current.snapshot.state==V3Protocol.State.ACTIVE&&!current.snapshot.held))
+                if(!validState||latest==null||!latest.hasAccuracy()||(actualRoute&&latest.accuracy>35f)||
+                    latest.distanceTo(fix)>25f||SystemClock.elapsedRealtime()-now>5000L){
+                    mapStatus("Refreshing map position",SystemClock.elapsedRealtime())
                     return@launch
                 }
                 if(actualRoute&&(current.revision!=live.revision||current.mapBearing!=live.mapBearing))return@launch
                 if(!actualRoute&&bearing!=null&&latest.hasBearing()&&latest.hasSpeed()&&latest.speed>=2f){
                     val difference=kotlin.math.abs(((latest.bearing-bearing+540f)%360f)-180f)
-                    if(difference>45f){DashboardState.localMapStatus.value="Updating map direction";return@launch}
+                    if(difference>45f){mapStatus("Updating map direction",SystemClock.elapsedRealtime());return@launch}
                 }
-                DashboardState.localMapStatus.value=result.status
+                mapStatus(result.status,SystemClock.elapsedRealtime())
                 if(result.segments.isEmpty())ble.sendLocalMap(LocalRoadGeometry.frames(0,emptyList(),emptyList(),mapSequence++),true)
                 else {
                     val mapFrames=LocalRoadGeometry.frames(kind,result.segments,route.orEmpty().take(LocalRoadGeometry.MAX_ROUTE),mapSequence++)
@@ -163,6 +186,7 @@ class DashboardService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
     override fun onCreate() {
         super.onCreate()
+        DashboardState.localMapEnabled.value=getSharedPreferences("rideit_map",MODE_PRIVATE).getBoolean("enabled",true)
         gps=GpsTracker(this)
         compass=PhoneCompass(this)
         config=DisplaySettings.load(this)
@@ -175,7 +199,7 @@ class DashboardService : Service() {
         DashboardState.recording.value=false
         ble=BleManager(this,{ DashboardState.status.value=it },{ connected ->
             DashboardState.connected.value=connected
-            mapEpoch++;mapAttempt=0;mapMode=""
+            mapEpoch++;mapAttempt=0;mapMode="";lastMapStatus=""
             if (!connected) {
                 DashboardState.lastNavigationWrite.value="--"
                 // Never resume bench data after a disconnect.
@@ -278,6 +302,12 @@ class DashboardService : Service() {
                     tick(true)
                 }
             }
+            "VALHALLA_SELECT" -> {
+                if(DashboardState.provider.value=="VALHALLA"){
+                    intent?.getStringExtra("direction")?.toIntOrNull()?.let{valhalla.select(it)}
+                    tick(true)
+                }
+            }
             "VALHALLA_START" -> { if(DashboardState.provider.value=="VALHALLA"){valhalla.start();tick(true)} }
             "VALHALLA_RETRY" -> { if(DashboardState.provider.value=="VALHALLA"){valhalla.retry();tick(true)} }
             "LOCAL_MAP" -> { tick() }
@@ -361,7 +391,10 @@ class DashboardService : Service() {
         } else if(testing) RideReading(status="TEST: SDK simulated route; real ride statistics hidden")
         else real
         DashboardState.ride.value=r
-        if(!DashboardState.connected.value) return
+        if(!DashboardState.connected.value) {
+            mapStatus(if(DashboardState.localMapEnabled.value)"Connect ESP32 for street view" else "Local map off",now)
+            return
+        }
         if(force || testing!=lastTest) {
             // Drop older queued values before switching mode; any in-flight write finishes first.
             ble.clearPending()
@@ -390,7 +423,10 @@ class DashboardService : Service() {
         }
         if(force || lastPing==0L || now-lastPing>=5000) { ble.send("PING"); lastPing=now }
         val payload=V3Protocol.payload(snapshot)
-        val revision=if(step>=0) "bench:${step/5}" else live.revision
+        val revision=if(step>=0) "bench:${step/5}" else if(DashboardState.provider.value=="VALHALLA")
+            "${live.revision}:hint:${snapshot.approaching}:${snapshot.immediate}" else live.revision
+        // The hint transition is urgent only for the BLE nav snapshot.
+        // Do not change the underlying engine/map revision or route tracker.
         val changed=lastPayload?.contentEquals(payload)!=true
         val urgent=revision!=lastRevision
         // A 7-fragment route every second can starve the separate road-map
@@ -411,7 +447,8 @@ class DashboardService : Service() {
     private fun notification(): Notification {
         val manager=getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel("dashboard","Bike dashboard connection",NotificationManager.IMPORTANCE_LOW))
-        val open=PendingIntent.getActivity(this,0,Intent(this,MainActivity::class.java),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val open=PendingIntent.getActivity(this,0,Intent(this,MainActivity::class.java).addFlags(
+            Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val stop=PendingIntent.getService(this,1,Intent(this,DashboardService::class.java).setAction("STOP"),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         return Notification.Builder(this,"dashboard").setSmallIcon(android.R.drawable.stat_notify_sync).setContentTitle("Bike Dashboard V3").setContentText("Bluetooth and optional phone GPS active").setContentIntent(open).setOngoing(true).addAction(Notification.Action.Builder(android.R.drawable.ic_menu_close_clear_cancel,"Disconnect",stop).build()).build()
     }

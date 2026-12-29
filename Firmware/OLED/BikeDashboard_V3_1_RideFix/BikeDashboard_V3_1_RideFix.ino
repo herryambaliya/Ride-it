@@ -25,6 +25,7 @@ bikev3::Snapshot v3Snapshot;
 localmap::Receiver localMapReceiver;
 localmap::Frame localMap;
 uint32_t localMapReceived=0;
+String mapStatusCode="UPDATE";
 bool v3Preview=false, v3Live=false;
 QueueHandle_t packets;
 enum Page { HOME, NAVIGATION, NAV_DETAILS, NAV_MORE, MAP, MAP_CONTEXT, STREET, SPEED, TRIP, CONNECTION, SYSTEM, COUNT };
@@ -52,12 +53,12 @@ void header(String s){textAt(1,1,testMode?String("TEST ")+s:s);if(connected.load
 bool routePageAvailable();
 bool streetPageAvailable();
 bool contextPageAvailable();
-bool pageAvailable(int p){return p==MAP?routePageAvailable():p==MAP_CONTEXT?contextPageAvailable():p==STREET?streetPageAvailable():true;}
+bool pageAvailable(int p){return p==MAP?routePageAvailable():p==MAP_CONTEXT?contextPageAvailable():true;}
 void dots(){int count=0,j=0;for(int i=0;i<COUNT;i++)if(pageAvailable(i))count++;for(int i=0;i<COUNT;i++){if(!pageAvailable(i))continue;int x=64-(count-1)*4+j*8;if(i==page)display.fillCircle(x,61,2,W);else display.drawCircle(x,61,2,W);j++;}}
 void clearDetails(){v3Preview=false;revision="";exitNumber="";roundShape="";circulation="";roadName="";nextDir="";laneInfo="";remainingMinutes=-1;immediate=false;approaching=false;eta="--:--";remaining="--";}
 void clearNav(String state){localMap=localmap::Frame{};localMapReceived=0;clearDetails();active=false;direction="";distanceText="--";eta="--:--";remaining="--";compassTarget="-";navState=state;}
 void clearRide(){compassDeg=-1;compassRef="-";speedKph=course=average=maximum=-1;tripMeters=tripSeconds=0;rideSeen=tripSeen=statsSeen=false;}
-void resetSession(){localMapReceiver.clear();localMap=localmap::Frame{};localMapReceived=0;v3Receiver.clear();v3Live=false;battery=-1;charging=false;linkSeen=false;testMode=false;routeEngaged=false;clearRide();clearNav("IDLE");}
+void resetSession(){mapStatusCode="UPDATE";localMapReceiver.clear();localMap=localmap::Frame{};localMapReceived=0;v3Receiver.clear();v3Live=false;battery=-1;charging=false;linkSeen=false;testMode=false;routeEngaged=false;clearRide();clearNav("IDLE");}
 bool uintRange(String s,long maxValue);
 bool optionalRange(String s,long maxValue){return s=="-"||uintRange(s,maxValue);}
 int optionalInt(String s){return s=="-"?-1:s.toInt();}
@@ -75,8 +76,8 @@ bool validState(String v){return v=="IDLE"||v=="REROUTE"||v=="ARRIVED"||v=="UNKN
 void setState(String state){
  bool ending=routeEngaged||navState=="ARRIVED";
  bool changed=navState!=state;
- // Repeated idle heartbeats do not invalidate an independent fresh street frame.
- bool preserveStreet=state=="IDLE"&&navState=="IDLE"&&!testMode&&(localMap.source==1||localMap.source==3);
+ // Street-only data belongs to the independent phone GPS stream, not the route.
+ bool preserveStreet=!testMode&&(localMap.source==1||localMap.source==3);
  localmap::Frame oldStreet=preserveStreet?localMap:localmap::Frame{};
  uint32_t oldStreetAt=localMapReceived;
  clearNav(state);
@@ -127,6 +128,7 @@ void parse(String s){s.trim();String f[5];int count=0,start=0;for(unsigned i=0;i
  if(f[0]=="PING"&&count==1){}
  else if(f[0]=="TIME"&&count==2&&digits(f[1])&&f[1].length()==10){long long e=strtoll(f[1].c_str(),nullptr,10);if(e<1704067200LL||e>4102444800LL)return;timeval tv={(time_t)e,0};if(settimeofday(&tv,nullptr)!=0)return;clockSynced=true;}
  else if(f[0]=="BAT"&&count==3&&digits(f[1])&&f[1].length()<=3&&f[1].toInt()<=100&&(f[2]=="0"||f[2]=="1")){battery=f[1].toInt();charging=f[2]=="1";}
+ else if(f[0]=="MSTAT"&&count==2&&(f[1]=="OFF"||f[1]=="GPS"||f[1]=="REGION"||f[1]=="ROADS"||f[1]=="READ"||f[1]=="READY"||f[1]=="UPDATE")){mapStatusCode=f[1];}
  else if(f[0]=="GPS"&&count==3&&optionalRange(f[1],250)&&optionalRange(f[2],359)){speedKph=optionalInt(f[1]);course=optionalInt(f[2]);if(speedKph<7)course=-1;rideSeen=true;lastGps=millis();}
  else if(f[0]=="TRP"&&count==3&&uintRange(f[1],9999999)&&uintRange(f[2],999999)){tripMeters=f[1].toInt();tripSeconds=f[2].toInt();tripSeen=true;lastTrip=millis();}
  else if(f[0]=="STAT"&&count==3&&optionalRange(f[1],250)&&optionalRange(f[2],250)){average=optionalInt(f[1]);maximum=optionalInt(f[2]);statsSeen=true;lastStats=millis();}
@@ -152,7 +154,7 @@ void parse(String s){s.trim();String f[5];int count=0,start=0;for(unsigned i=0;i
   if(!validEta(a)){Serial.println("Rejected ETA: "+s);return;}
   clearDetails();setNav(f[1],f[2]=="-"?String("--"):meters(f[2].toInt()),a,"--",f[0]=="LAST");
  }
- else if(f[0]=="HEAD"&&count==2&&validHeading(f[1])){clearNav("HEAD");engageRoute();compassTarget=f[1];lastNav=millis();}
+ else if(f[0]=="HEAD"&&count==2&&validHeading(f[1])){setState("HEAD");engageRoute();compassTarget=f[1];lastNav=millis();}
  else if(f[0]=="REM"&&count==2&&active&&revision==""&&digits(f[1])&&f[1].length()<=7){remaining=meters(f[1].toInt());}
  else if(f[0]=="STATE"&&count==2&&validState(f[1])){setState(f[1]);}
  else if(count==4&&validDir(canonical(f[0]))&&validDistance(f[1])&&validEta(f[3])){clearDetails();setNav(canonical(f[0]),f[1],f[3],validDistance(f[2])?f[2]:"--");}
@@ -169,7 +171,8 @@ void applyV3(const bikev3::Snapshot &v){
  bool synthetic=(v.flags&1)!=0;
  if(synthetic!=testMode){testMode=synthetic;routeEngaged=false;clearRide();clearNav("IDLE");}
  if(v.state==bikev3::ACTIVE){
-  if(navState!="ACTIVE"||direction!=V3_DIR[v.maneuver]||exitNumber!=String(v.exit)){
+  if((navState!="ACTIVE"||direction!=V3_DIR[v.maneuver]||exitNumber!=String(v.exit))&&
+      localMap.source!=1&&localMap.source!=3){
    localMap=localmap::Frame{};localMapReceived=0;
   }
   clearDetails();
@@ -182,7 +185,7 @@ void applyV3(const bikev3::Snapshot &v){
   immediate=(v.flags&2)!=0;approaching=(v.flags&4)!=0;
   v3Snapshot=v;v3Preview=v.count>0;
  }else if(v.state==bikev3::HEAD){
-  clearNav("HEAD");engageRoute();compassTarget=V3_HEADING[v.heading];lastNav=millis();
+  setState("HEAD");engageRoute();compassTarget=V3_HEADING[v.heading];lastNav=millis();
  }else setState(V3_STATE[v.state]);
  lastLink=millis();linkSeen=true;rx++;Serial.println(String("V3 SNAPSHOT COMMITTED: ")+V3_STATE[v.state]+String(" ")+V3_DIR[v.maneuver]+String(" distance=")+String(v.turn)+String(" NEAR=")+String(int(approaching))+String(" HELD=")+String(int((v.flags&8)!=0))+String(" TEST=")+String(int(synthetic)));
 }
@@ -227,8 +230,8 @@ int localMarkerY(){
 }
 bool streetPageAvailable(){
  if(!connected.load()||!linkSeen||testMode||localMap.roads==0||localMarkerY()<0||uint32_t(millis()-localMapReceived)>7000)return false;
- if(navState=="IDLE")return localMap.source==1||localMap.source==3;
- return navState=="ACTIVE"&&active&&uint32_t(millis()-lastNav)<=9000;
+ if(localMap.source==1||localMap.source==3)return true;
+ return localMap.source==2&&navState=="ACTIVE"&&active&&uint32_t(millis()-lastNav)<=9000;
 }
 // Dedicated map frame is self-contained, not paired with a newer turn arrow.
 // A route transition clears the old frame; stale maps expire. Never use
@@ -525,6 +528,19 @@ void drawDedicatedRoute(){
  textAt(1,56,"(c) OpenStreetMap");
 }
 void drawStreetPage(bool withRoute){
+ if(!streetPageAvailable()){
+  // Permanent discovery of the street-only page, but never stale roads/position.
+  header("STREETS");
+  if(!connected.load()||!linkSeen){center("PHONE OFFLINE",25);center("CONNECT PHONE",39);}
+  else if(testMode){center("MAP PAUSED",25);center("BENCH TEST",39);}
+  else if(mapStatusCode=="OFF"){center("MAP LAYER OFF",25);center("ENABLE IN PHONE",39);}
+  else if(mapStatusCode=="GPS"){center("WAITING FOR GPS",25);center("CHECK PHONE GPS",39);}
+  else if(mapStatusCode=="REGION"){center("NO REGIONAL MAP",25);center("DOWNLOAD IN APP",39);}
+  else if(mapStatusCode=="ROADS"){center("NO ROADS FOUND",25);center("CHECK MAP REGION",39);}
+  else if(mapStatusCode=="READ"){center("MAP UNAVAILABLE",25);center("CHECK PHONE APP",39);}
+  else {center("WAITING FOR MAP",25);center("UPDATING POSITION",39);}
+  dots();return;
+ }
  int my=localMarkerY();
  textAt(1,1,withRoute?"ROUTE + ROADS":"STREETS");
  textAt(96,1,my==40?"UP":"N UP");
@@ -541,7 +557,7 @@ void drawStreetPage(bool withRoute){
  display.fillCircle(64,my,3,B);
  if(my==40)display.fillTriangle(64,my-4,60,my+4,68,my+4,W);
  else display.fillCircle(64,my,2,W);
- textAt(1,48,withRoute?(String("MAP ONLY RX ")+String(uint32_t(millis()-localMapReceived)/1000)+"s"):String("LAST POS - NO ROUTE"));
+ textAt(1,48,withRoute?(String("MAP ONLY RX ")+String(uint32_t(millis()-localMapReceived)/1000)+"s"):String(localMap.source==2?"MATCHED POS":"GPS POS - NO ROUTE"));
  textAt(1,56,"(c) OpenStreetMap");
 }
 void render(){if(!pageAvailable(page))page=active?NAVIGATION:HOME;display.clearDisplay();display.setTextColor(W);display.setTextWrap(false);
@@ -596,14 +612,14 @@ void render(){if(!pageAvailable(page))page=active?NAVIGATION:HOME;display.clearD
  } else if(page==SPEED){header("SPEED");center(speedText(),16,3);center("km/h",40);center("Course: "+courseText(),49);dots();}
  else if(page==TRIP){header("TRIP");textAt(2,15,"DIST "+(tripSeen?meters(tripMeters):String("--")));textAt(2,26,"TIME "+tripTime());textAt(2,38,"AVG "+statText(average)+" km/h");textAt(2,49,"MAX "+statText(maximum)+" km/h");dots();}
  else if(page==CONNECTION){header("LINK");center(connected.load()?(linkSeen?"CONNECTED":"WAITING FOR DATA"):"PHONE OFFLINE",17);center(battery<0?"Battery: --":String("Battery: ")+battery+"%"+(charging?" CHG":""),28);center(clockSynced?"Clock synced":"Clock not synced",39);center(rideSeen&&speedKph>=0?"GPS speed valid":"GPS speed unavailable",49);dots();}
- else if(page==SYSTEM){header("SYSTEM");textAt(2,16,"Firmware: MAP+");textAt(2,27,"Uptime: "+String(millis()/1000)+"s");textAt(2,38,"RAM: "+String(ESP.getFreeHeap()/1024)+" KB");textAt(2,49,"Packets: "+String(rx));dots();}
+ else if(page==SYSTEM){header("SYSTEM");textAt(2,16,"Firmware: MAP+2");textAt(2,27,"Uptime: "+String(millis()/1000)+"s");textAt(2,38,"RAM: "+String(ESP.getFreeHeap()/1024)+" KB");textAt(2,49,"Packets: "+String(rx));dots();}
  else {
   if(connected.load()&&linkSeen&&active)drawCombinedNavigation();
   else {header("NAV");navStatus();}
  }
  display.display();
 }
-void setup(){Serial.begin(115200);pinMode(25,INPUT_PULLUP);pinMode(26,INPUT_PULLUP);Wire.begin(21,22);if(!display.begin(0x3C,true)){Serial.println("OLED failed");while(true)delay(100);}display.setContrast(contrast);display.setTextColor(W);display.setTextWrap(false);setenv("TZ","IST-5:30",1);tzset();display.clearDisplay();center("WELCOME",3);center("HERRY",17,3);center("NEW BIKE DASH RIDE",49);display.display();boot=millis();packets=xQueueCreate(16,sizeof(Packet));if(!packets){while(true)delay(100);}BLEDevice::init("Bike_Dashboard_301");BLEDevice::setMTU(128);auto server=BLEDevice::createServer();server->setCallbacks(new ServerCB());auto service=server->createService(SERVICE_UUID);auto c=service->createCharacteristic(CHAR_UUID,BLECharacteristic::PROPERTY_WRITE|BLECharacteristic::PROPERTY_WRITE_NR);c->setCallbacks(new DataCB());service->start();auto adv=BLEDevice::getAdvertising();adv->addServiceUUID(SERVICE_UUID);adv->start();Serial.println("RIDE-IT MAP+ READY");}
+void setup(){Serial.begin(115200);pinMode(25,INPUT_PULLUP);pinMode(26,INPUT_PULLUP);Wire.begin(21,22);if(!display.begin(0x3C,true)){Serial.println("OLED failed");while(true)delay(100);}display.setContrast(contrast);display.setTextColor(W);display.setTextWrap(false);setenv("TZ","IST-5:30",1);tzset();display.clearDisplay();center("WELCOME",3);center("HERRY",17,3);center("NEW BIKE DASH RIDE",49);display.display();boot=millis();packets=xQueueCreate(16,sizeof(Packet));if(!packets){while(true)delay(100);}BLEDevice::init("Bike_Dashboard_301");BLEDevice::setMTU(128);auto server=BLEDevice::createServer();server->setCallbacks(new ServerCB());auto service=server->createService(SERVICE_UUID);auto c=service->createCharacteristic(CHAR_UUID,BLECharacteristic::PROPERTY_WRITE|BLECharacteristic::PROPERTY_WRITE_NR);c->setCallbacks(new DataCB());service->start();auto adv=BLEDevice::getAdvertising();adv->addServiceUUID(SERVICE_UUID);adv->start();Serial.println("RIDE-IT DESTINATION STREET READY");}
 // Only the old maneuver survives a short V3 transport interruption.
  // No route, no distance or NOW/NEAR flag, no refresh of the packet timestamp.
 void routeWatchdog(uint32_t n){
@@ -612,13 +628,19 @@ void routeWatchdog(uint32_t n){
  if(age<=(v3Live?9000u:NAV_TIMEOUT))return;
  if(v3Live&&active&&!testMode&&age<=30000u&&(navState=="ACTIVE"||navState=="LAST")){
   if(navState!="LAST"){
-   localMap=localmap::Frame{};localMapReceived=0;v3Preview=false;
+   if(localMap.source!=1&&localMap.source!=3){localMap=localmap::Frame{};localMapReceived=0;}
+   v3Preview=false;
    distanceText="--";eta="--:--";remaining="--";remainingMinutes=-1;
    nextDir="";laneInfo="";immediate=false;approaching=false;navState="LAST";
    Serial.println("ROUTE GAP: LAST instruction only (BLE link alive)");
   }
   return;
  }
- Serial.println("TIMEOUT: route packets (BLE link alive)");clearNav("ROUTE_TIMEOUT");
+ Serial.println("TIMEOUT: route packets (BLE link alive)");
+ bool preserveStreet=!testMode&&(localMap.source==1||localMap.source==3);
+ localmap::Frame saved=preserveStreet?localMap:localmap::Frame{};
+ uint32_t received=localMapReceived;
+ clearNav("ROUTE_TIMEOUT");
+ if(preserveStreet){localMap=saved;localMapReceived=received;}
 }
 void loop(){if(resetLink.exchange(false)){resetSession();Serial.println(connected.load()?"BLE SESSION: connected":"BLE SESSION: disconnected");}Packet p;while(xQueueReceive(packets,&p,0)==pdTRUE){if(connected.load()&&p.generation==generation.load()){if(p.text[0]=='^')parseLocalMap(reinterpret_cast<const uint8_t*>(p.text),p.len);else if(p.text[0]=='~')parseAscii(reinterpret_cast<const uint8_t*>(p.text),p.len);else if(uint8_t(p.text[0])==bikev3::MARKER)parseBinary(reinterpret_cast<const uint8_t*>(p.text),p.len);else parse(String(p.text));}}uint32_t n=millis();if(linkSeen&&n-lastLink>LINK_TIMEOUT){Serial.println("TIMEOUT: BLE data link");linkSeen=false;battery=-1;charging=false;routeEngaged=false;v3Receiver.clear();clearRide();clearNav("STALE");}routeWatchdog(n);if(compassDeg>=0&&n-lastCompass>GPS_TIMEOUT){compassDeg=-1;compassRef="-";}if(rideSeen&&n-lastGps>GPS_TIMEOUT){rideSeen=false;speedKph=course=-1;}if(tripSeen&&n-lastTrip>TRIP_TIMEOUT)tripSeen=false;if(statsSeen&&n-lastStats>TRIP_TIMEOUT)statsSeen=false;if(n-boot>=2500){button(prev,false);button(next,true);if(n-lastDraw>=100){render();lastDraw=n;}}delay(5);}

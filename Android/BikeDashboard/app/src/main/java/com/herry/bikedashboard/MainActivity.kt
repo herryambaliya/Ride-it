@@ -14,6 +14,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CoroutineScope
@@ -40,11 +41,54 @@ class MainActivity : ComponentActivity() {
     private var resolvedDestination by mutableStateOf<DestinationInput.Result?>(null)
     private val destinationScope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
     private var destinationJob:Job?=null
+    private var destinationPage:android.app.Dialog?=null
     private var destinationGeneration=0L
+    private var cloudEndpoint by mutableStateOf("")
+    private var cloudToken by mutableStateOf("")
+    private val cloudConfigured:Boolean
+        get()=CloudLinkResolver.validEndpoint(cloudEndpoint)&&CloudLinkResolver.validToken(cloudToken)
+
+    private fun saveCloudSettings(endpoint:String,token:String) {
+        cancelDestinationResolution()
+        cloudEndpoint=endpoint;cloudToken=token
+        getSharedPreferences("rideit_private_resolver",MODE_PRIVATE).edit()
+            .putString("endpoint",endpoint).putString("token",token).apply()
+        destinationStatus=if(cloudConfigured)"Private cloud resolver enabled for short links." else "Private cloud resolver disabled."
+    }
+
+    @Composable
+    private fun CloudResolverSettings() {
+        var editing by remember{mutableStateOf(false)}
+        val enabled=cloudConfigured
+        Card(Modifier.fillMaxWidth()){
+            Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
+                Text("Private Google link resolver",style=MaterialTheme.typography.titleMedium)
+                Text(if(enabled)"Configured — used when you request short-link resolution." else "Not configured — direct Google resolution only.")
+                OutlinedButton(onClick={editing=true},modifier=Modifier.fillMaxWidth()){Text(if(enabled)"Edit resolver settings" else "Configure my Apps Script")}
+                if(enabled) TextButton(onClick={saveCloudSettings("","")}){Text("Disable and forget resolver")}
+            }
+        }
+        if(editing){
+            var endpoint by remember{mutableStateOf(cloudEndpoint)}
+            var token by remember{mutableStateOf(cloudToken)}
+            AlertDialog(onDismissRequest={editing=false},title={Text("Your Apps Script")},
+                text={Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
+                    Text("When you tap Resolve, only the Google short link and access token are sent to your own Google Apps Script. No ride GPS or ride history is sent. Use your private deployment and never share its token.")
+                    OutlinedTextField(value=endpoint,onValueChange={endpoint=it.trim()},label={Text("Web app /exec URL")},singleLine=true)
+                    OutlinedTextField(value=token,onValueChange={token=it.trim()},label={Text("Private token")},singleLine=true,visualTransformation=PasswordVisualTransformation())
+                }},
+                confirmButton={TextButton(enabled=CloudLinkResolver.validEndpoint(endpoint)&&CloudLinkResolver.validToken(token),
+                    onClick={saveCloudSettings(endpoint,token);editing=false}){Text("Save & enable")}},
+                dismissButton={TextButton(onClick={editing=false}){Text("Cancel")}})
+        }
+    }
     private fun cancelDestinationResolution() {
         destinationGeneration++
         destinationJob?.cancel()
         destinationJob=null
+        val page=destinationPage
+        destinationPage=null
+        page?.dismiss()
         destinationResolving=false
     }
     private fun receiveDestination(incoming: Intent?) {
@@ -60,10 +104,11 @@ class MainActivity : ComponentActivity() {
         val result=DestinationInput.parse(shared)
         if(result!=null) {
             destinationText=result.query
-            destinationStatus="Destination received. Tap Resolve destination, or calculate if coordinates are already present."
+            if(result.coordinates) showResolvedDestination(result)
+            else destinationStatus="Destination received. Tap Resolve destination."
         } else {
             destinationText=""
-            destinationStatus="No supported single Maps link or coordinate pair. Copy the pin coordinates or one Maps link."
+            destinationStatus="No exact pin or supported Google Maps link. Use the map picker, offline search, or exact coordinates."
         }
         // Do not consume this again when the Activity is resumed/recreated.
         setIntent(Intent(this,MainActivity::class.java))
@@ -71,21 +116,104 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        NavDiagnostics.log("DASHBOARD_ACTIVITY_REUSED task=$taskId share=${intent.action==Intent.ACTION_SEND}")
         setIntent(intent)
         receiveDestination(intent)
     }
 
     private fun openGoogleMaps(link:String?=null) {
         val uri=Uri.parse(link ?: "https://www.google.com/maps")
-        val mapIntent=Intent(Intent.ACTION_VIEW,uri).setPackage("com.google.android.apps.maps")
+        val mapIntent=Intent(Intent.ACTION_VIEW,uri).setPackage("com.google.android.apps.maps").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         try { startActivity(mapIntent) }
         catch(e:Exception) {
-            try { startActivity(Intent(Intent.ACTION_VIEW,uri)) }
+            try { startActivity(Intent(Intent.ACTION_VIEW,uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
             catch(fallback:Exception) { destinationStatus="Google Maps or a browser is unavailable" }
         }
     }
 
-    private fun findImportedDestination() {
+    private fun openLinkBrowser(link:String) {
+        // Explicit user action only. No third-party redirect service.
+        val intent=Intent(Intent.ACTION_VIEW,Uri.parse(link))
+            .addCategory(Intent.CATEGORY_BROWSABLE)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        try { startActivity(Intent(intent).setPackage("com.android.chrome")) }
+        catch(_:Exception) {
+            try { startActivity(Intent.createChooser(intent,"Open Maps link").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+            catch(_:Exception) { destinationStatus="No browser available. Use offline search or exact coordinates." }
+        }
+    }
+
+    private fun chooseOfflineDestination(search:Boolean) {
+        if(DashboardState.simulation.value.isNotEmpty()||
+            (DashboardState.provider.value=="VALHALLA"&&ValhallaUiState.state.value.phase in
+                setOf(ValhallaPhase.PREVIEW,ValhallaPhase.GUIDING,ValhallaPhase.CALCULATING,ValhallaPhase.REROUTING))){
+            destinationStatus="Stop the current route or test before selecting another destination."
+            return
+        }
+        val app=application as OsmandApplication
+        if(app.isApplicationInitializing()){
+            destinationStatus="Offline map initializing. Try again shortly."
+            return
+        }
+        try {
+            val h=app.getRoutingHelper()
+            if(h.isFollowingMode()||h.isRoutePlanningMode()){
+                destinationStatus="Stop the current OsmAnd route or preview before choosing a destination."
+                return
+            }
+            cancelDestinationResolution()
+            destinationStatus=if(search)"Select a found place, then Use this pin (or Share → Ride-it)." else
+                "Long-press the exact destination, then tap Use this pin. Never use the camera centre."
+            val key=if(search)DestinationMapPicker.EXTRA_SEARCH else DestinationMapPicker.EXTRA_PICK
+            startActivity(Intent(this,MapActivity::class.java).putExtra(key,true))
+        }catch(e:Exception){
+            destinationStatus="Offline map could not open: ${e.javaClass.simpleName}"
+        }catch(e:LinkageError){
+            destinationStatus="Map SDK feature unavailable. Use the map's long-press → Share option."
+        }
+    }
+
+    // The cloud expander may return a place ID without coordinates. Load that
+    // exact place in a visible browser and accept only a matching explicit pin.
+    private fun openPlacePage(link:String,generation:Long):Boolean {
+        if(PlacePagePin.startLink(link)==null || generation!=destinationGeneration ||
+            isFinishing || isDestroyed) return false
+        destinationText=link
+        destinationResolving=true
+        destinationStatus="Opening selected Maps place to resolve its exact pin…"
+        try {
+            destinationPage=PlacePageResolver.open(this,link,{ pin ->
+                if(generation==destinationGeneration) {
+                    destinationPage=null;destinationResolving=false
+                    showResolvedDestination(pin)
+                    NavDiagnostics.log("DEST_PLACE_PAGE_PIN_MATCH")
+                }
+            },{
+                if(generation==destinationGeneration) {
+                    destinationPage=null;destinationResolving=false
+                    destinationStatus="Place lookup cancelled. Tap Resolve to retry."
+                }
+            },{
+                if(generation==destinationGeneration) {
+                    destinationPage=null;destinationResolving=false
+                    destinationStatus="In Chrome, wait for the place to load, then copy its full address bar URL back here."
+                    openLinkBrowser(link)
+                }
+            })
+            return true
+        } catch(e:Exception) {
+            destinationResolving=false
+            destinationStatus="In-app browser unavailable. Open link in Chrome; copy the loaded address bar URL."
+            NavDiagnostics.log("DEST_PLACE_PAGE_FAILED "+e.javaClass.simpleName)
+            return true
+        } catch(e:LinkageError) {
+            destinationResolving=false
+            destinationStatus="System WebView unavailable. Open link in Chrome; copy the loaded address bar URL."
+            return true
+        }
+    }
+
+    private fun findImportedDestination(forceDirect:Boolean=false) {
         val dest=DestinationInput.parse(destinationText)
         if(dest==null) {
             destinationStatus="Paste one Google Maps HTTPS link or decimal latitude, longitude."
@@ -98,22 +226,43 @@ class MainActivity : ComponentActivity() {
             return
         }
         val generation=destinationGeneration
+        if(openPlacePage(dest.query,generation)) return
         destinationResolving=true
-        destinationStatus="Resolving exact destination coordinates…"
+        val useCloud=!forceDirect&&CloudLinkResolver.isShortLink(dest.query)&&cloudConfigured
+        val endpoint=cloudEndpoint
+        val token=cloudToken
+        destinationStatus=if(useCloud)"Resolving through your Apps Script…" else "Resolving exact destination coordinates…"
         destinationJob=destinationScope.launch {
             try {
-                val result=withContext(Dispatchers.IO) { DestinationInput.resolveWithTrace(dest) { line -> android.util.Log.i("BikeNavigation",line) } }
+                if(useCloud){
+                    NavDiagnostics.log("DEST_CLOUD_REQUEST")
+                    val expanded=withContext(Dispatchers.IO){CloudLinkResolver.resolve(endpoint,token,dest.query)}
+                    if(generation!=destinationGeneration)return@launch
+                    val pin=expanded.destination
+                    NavDiagnostics.log("DEST_CLOUD_RESULT exactPin=${pin!=null}")
+                    if(pin!=null&&pin.coordinates)showResolvedDestination(pin)
+                    else {
+                        destinationText=expanded.url
+                        if(!openPlacePage(expanded.url,generation))
+                            destinationStatus="Link expanded, but no supported exact place pin is encoded. Open in Chrome and copy the loaded URL or exact coordinates."
+                    }
+                    return@launch
+                }
+                val result=withContext(Dispatchers.IO) { DestinationInput.resolveWithTrace(dest) { line -> NavDiagnostics.log(line) } }
                 if(generation!=destinationGeneration) return@launch
                 NavDiagnostics.log("DEST_RESOLVE: status="+result.status+" redirects="+result.redirects)
                 val resolved=result.destination
                 if(resolved!=null && resolved.coordinates) showResolvedDestination(resolved)
-                else destinationStatus="Link not resolved: "+result.status+
-                    ". Open the shared link in Google Maps, copy its exact destination coordinates, or paste an expanded Maps URL."
+                else if(result.expandedUrl==null||!openPlacePage(result.expandedUrl,generation))
+                    destinationStatus="Link not resolved: "+result.status+
+                        ". Open the shared link in Google Maps, copy its exact destination coordinates, or paste an expanded Maps URL."
 
             } catch(e:CancellationException) {
                 throw e
             } catch(e:Exception) {
-                val kind = if(e is DestinationInput.LinkTransportException) {
+                val kind = if(e is CloudLinkResolver.Failure) {
+                    e.code
+                } else if(e is DestinationInput.LinkTransportException) {
                     "${e.kind}: ${e.host} (${e.phase})"
                 } else if(e is DestinationInput.HttpStatusException) {
                     "HTTP "+e.statusCode
@@ -126,12 +275,16 @@ class MainActivity : ComponentActivity() {
                         " | cause="+(e.cause?.javaClass?.simpleName ?: "none"))
                 if(generation==destinationGeneration) {
                     NavDiagnostics.log("DEST_RESOLVE_FAILED $kind")
-                    destinationStatus="Resolution failed: "+kind+
-                        ". Copy link for browser, open it in Chrome, then paste the expanded URL or exact pin coordinates."
+                    destinationStatus=if(useCloud)
+                        "Private resolver failed ($kind). Check the web app deployment and token; or try Resolve directly / exact coordinates."
+                    else if(e is DestinationInput.LinkTransportException)
+                        "Google link host unreachable ($kind). Configure your private Apps Script resolver, open in browser, or choose the pin on the offline map."
+                    else "Resolution failed: "+kind+". Use the browser, offline search or exact pin coordinates."
                 }
             } finally {
                 if(generation==destinationGeneration) {
-                    destinationResolving=false
+                    // A foreground place dialog owns resolution until it closes.
+                    if(destinationPage==null)destinationResolving=false
                     destinationJob=null
                 }
             }
@@ -244,6 +397,13 @@ class MainActivity : ComponentActivity() {
     }
     override fun onCreate(savedInstanceState:Bundle?) {
         super.onCreate(savedInstanceState)
+        NavDiagnostics.log("DASHBOARD_ACTIVITY_CREATED task=$taskId root=$isTaskRoot")
+        val resolverPrefs=getSharedPreferences("rideit_private_resolver",MODE_PRIVATE)
+        cloudEndpoint=resolverPrefs.getString("endpoint","").orEmpty()
+        cloudToken=resolverPrefs.getString("token","").orEmpty()
+        DashboardState.localMapEnabled.value=getSharedPreferences("rideit_map",MODE_PRIVATE).getBoolean("enabled",true)
+        if(!DashboardState.running.value) DashboardState.localMapStatus.value=
+            if(DashboardState.localMapEnabled.value)"Connect ESP32 for street view" else "Local map off"
         receiveDestination(intent)
         DashboardState.history.value=RideHistory(this).all()
         setContent { MaterialTheme { Surface(Modifier.fillMaxSize()) { Dashboard() } } }
@@ -341,19 +501,22 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
+            if(provider=="VALHALLA"||provider=="OSMAND")CloudResolverSettings()
             if(provider=="VALHALLA") ValhallaPanel(
                 running=running,gpsEnabled=gpsEnabled,destinationText=destinationText,
                 onDestinationChange={cancelDestinationResolution();resolvedDestination=null;destinationText=it.take(4096);destinationStatus=""},
-                openMaps={openGoogleMaps()},resolveDestination={findImportedDestination()},
+                openMaps={openGoogleMaps()},pickMap={chooseOfflineDestination(false)},searchMap={chooseOfflineDestination(true)},
+                resolveDestination={findImportedDestination()},resolveDirect={findImportedDestination(true)},cloudConfigured=cloudConfigured,
                 cancelResolution={cancelDestinationResolution();destinationStatus="Resolution cancelled."},
                 resolving=destinationResolving,destinationStatus=destinationStatus,
-                openLink={openGoogleMaps(it)},
+                openLink={openGoogleMaps(it)},openBrowser={openLinkBrowser(it)},
                 copyLink={link->
                     val clipboard=getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
                     clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Maps link",link))
                     destinationStatus="Link copied. Open it in Chrome, then copy the expanded URL or exact pin coordinates."
                 },
                 plan={coords,automatic->command("VALHALLA_PLAN",coords,true,automatic)},
+                selectRoute={index->command("VALHALLA_SELECT",index.toString())},
                 start={command("VALHALLA_START")},retry={command("VALHALLA_RETRY")},stop={stopRoute()}
             )
             Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(7.dp)) {
@@ -361,18 +524,22 @@ class MainActivity : ComponentActivity() {
                 Row(horizontalArrangement=Arrangement.spacedBy(12.dp)) {
                     Switch(checked=localMap,onCheckedChange={
                         DashboardState.localMapEnabled.value=it
+                        getSharedPreferences("rideit_map",MODE_PRIVATE).edit().putBoolean("enabled",it).apply()
                         if(running)command("LOCAL_MAP")
+                        else DashboardState.localMapStatus.value=if(it)"Connect ESP32 for street view" else "Local map off"
                     })
                     Text(if(localMap)"Map layer enabled" else "Map layer off")
                 }
                 Text(mapStatus)
-                Text("Uses downloaded OSM roads, with or without active navigation. The OLED STREETS page shows only nearby roads and position. The main navigation view highlights an actual route only when its map matches. Google turns do not provide exact route geometry.",style=MaterialTheme.typography.bodySmall)
+                Text("STREETS follows real phone GPS even without a destination or active route. Enabled by default. Download the local offline region, grant precise location, and connect ESP32. A stale or unavailable fix is never shown as a live position.",style=MaterialTheme.typography.bodySmall)
                 OutlinedButton(onClick={openMap(true)},modifier=Modifier.fillMaxWidth()){Text("Download offline regional map")}
             } }
             if(provider=="OSMAND") Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
                     Text("Find destination",style=MaterialTheme.typography.titleLarge)
                     Text("Optional: import exact destination coordinates. Or select your destination directly on the offline route map above.")
+                    OutlinedButton(onClick={chooseOfflineDestination(false)},modifier=Modifier.fillMaxWidth()) { Text("Choose destination on offline map") }
+                    OutlinedButton(onClick={chooseOfflineDestination(true)},modifier=Modifier.fillMaxWidth()) { Text("Search offline places") }
                     Button(onClick={openGoogleMaps()},modifier=Modifier.fillMaxWidth()) { Text("Open Google Maps") }
                     OutlinedTextField(
                         value=destinationText,
@@ -385,10 +552,13 @@ class MainActivity : ComponentActivity() {
                     Button(onClick={findImportedDestination()},
                         enabled=destinationText.isNotBlank()&&!destinationResolving,
                         modifier=Modifier.fillMaxWidth()) { Text(if(destinationResolving) "Resolving…" else "Resolve destination") }
+                    if(cloudConfigured&&DestinationInput.parse(destinationText)?.let { !it.coordinates&&CloudLinkResolver.isShortLink(it.query) }==true)
+                        OutlinedButton(onClick={findImportedDestination(true)},enabled=!destinationResolving,modifier=Modifier.fillMaxWidth()){Text("Resolve directly (without cloud)")}
                     if(destinationResolving) TextButton(onClick={cancelDestinationResolution();destinationStatus="Resolution cancelled."}) { Text("Cancel resolution") }
                     val link=DestinationInput.parse(destinationText)?.takeUnless { it.coordinates }?.query
                     if(link!=null) {
                         OutlinedButton(onClick={openGoogleMaps(link)},modifier=Modifier.fillMaxWidth()) { Text("Open shared link in Google Maps") }
+                        OutlinedButton(onClick={openLinkBrowser(link)},modifier=Modifier.fillMaxWidth()) { Text("Open link in browser") }
                         OutlinedButton(onClick={
                             val clipboard=getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
                             clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Maps link",link))

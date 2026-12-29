@@ -95,7 +95,11 @@ public class ValhallaTests {
   var th=turnHint(5,7,Maneuver.R);eq(th.meters,0);ok(th.immediate&&!th.approaching,"verified NOW");
   th=turnHint(5,13,Maneuver.R);eq(th.meters,null);ok(!th.immediate&&th.approaching,"imprecise near");
   th=turnHint(6,8,Maneuver.L);eq(th.meters,null);ok(th.approaching,"avoid 6m flicker");
-  th=turnHint(16,30,Maneuver.R);eq(th.meters,16);ok(!th.approaching,"bounded near");
+  th=turnHint(16,30,Maneuver.R);eq(th.meters,null);ok(th.approaching&&!th.immediate,"early near without false NOW");
+  th=turnHint(30,7,Maneuver.R);eq(th.meters,null);ok(th.approaching&&!th.immediate,"30m is NEAR, not NOW");
+  th=turnHint(30.1,8,Maneuver.R);eq(th.meters,30);ok(!th.approaching&&!th.immediate,"outside 30m remains distance");
+  th=turnHint(25,30,Maneuver.RB);eq(th.meters,null);ok(th.approaching&&!th.immediate,"roundabout approach");
+  th=turnHint(0,22,Maneuver.R);eq(th.meters,null);ok(th.approaching&&!th.immediate,"no NOW with imprecise fix");
   th=turnHint(4,20,Maneuver.D);eq(th.meters,4);ok(!th.immediate&&!th.approaching,"arrival distinct");
   var paired=new ArrayList<>(steps);paired.set(1,s(26,2,5,12,null));paired.set(2,s(27,5,7,14,"2"));
   eq(create(pts,paired).guidance(10).exit,"2");
@@ -110,18 +114,22 @@ public class ValhallaTests {
   for(byte[] b:LocalRoadGeometry.frames(3,roads,List.of(),1))frames.add(new String(b,StandardCharsets.US_ASCII));
   frames.add("#idleStreet");
   write(frames,Snapshot.status(State.IDLE,false),5);frames.add("#idleHeartbeat");
-  write(frames,before,6);frames.add("#newRoute");
+  write(frames,Snapshot.status(State.SOURCE,false),6);frames.add("#nonNavStreet");
+  write(frames,Snapshot.status(State.WAIT,false),7);frames.add("#nonNavStreet");
+  write(frames,Snapshot.status(State.GPS,false),8);frames.add("#nonNavStreet");
+  write(frames,Snapshot.status(State.IDLE,false),9);frames.add("#nonNavStreet");
+  write(frames,before,10);frames.add("#newRoute");
   for(byte[] b:LocalRoadGeometry.frames(2,roads,before.preview.segments,2))frames.add(new String(b,StandardCharsets.US_ASCII));
   frames.add("#context");
   // New active snapshot contains different geometry. Context is coherent in
   // its own frame, but the primary page must never overlay mismatched roads.
   var nextPreview=new Preview(64,40,List.of(new Segment(64,40,69,20)));
   var later=new Snapshot(State.ACTIVE,Maneuver.RB,55,remaining,60,721,"2","Fixture road",Maneuver.R,null,Maneuver.S,Circulation.UNKNOWN,Heading.UNKNOWN,false,false,nextPreview);
-  write(frames,later,7);frames.add("#mismatched");
+  write(frames,later,11);frames.add("#mismatched");
   var hintSnap=new Snapshot(State.ACTIVE,Maneuver.RB,null,1000,60,721,"2","Fixture road",Maneuver.R,null,Maneuver.S,Circulation.UNKNOWN,Heading.UNKNOWN,false,false,nextPreview,true);
-  write(frames,hintSnap,8);frames.add("#near");
+  write(frames,hintSnap,12);frames.add("#near");
   frames.add("#expire");
-  write(frames,Snapshot.status(State.REROUTE,false),9);frames.add("#cleared");
+  write(frames,Snapshot.status(State.REROUTE,false),13);frames.add("#cleared");
   Files.write(Path.of(args[0]),frames);
   System.out.println("PASS "+checks+" Valhalla route/decode/maneuver, stationary, GPS loss, ambiguity, deviation, arrival, near/roundabout and wire checks.");
  }

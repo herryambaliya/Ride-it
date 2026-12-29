@@ -11,6 +11,7 @@ class BikeApplication : OsmandApplication() {
 
         // OsmAnd skips initialization in isolated/restart processes.
         val customization = getAppCustomization() ?: return
+        registerActivityLifecycleCallbacks(DestinationMapPicker())
 
         // OsmAndCustomizationConstants.CONTEXT_MENU_ONLINE_PHOTOS_ID.
         // Disable only the optional location photo row, before MapActivity

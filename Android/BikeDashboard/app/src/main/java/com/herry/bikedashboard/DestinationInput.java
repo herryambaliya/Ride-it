@@ -48,18 +48,94 @@ public final class DestinationInput {
         }catch(NumberFormatException e){return null;}
     }
 
+    // OsmAnd's Share menu emits an explicit pin URL. Its #zoom/lat/lon
+    // fragment is a viewport, not a destination.
+    private static Result osmandPin(String link) {
+        try {
+            URI u=URI.create(link);
+            if(!"https".equalsIgnoreCase(u.getScheme())||
+                !"osmand.net".equalsIgnoreCase(u.getHost())||
+                u.getRawUserInfo()!=null||(u.getPort()!=-1&&u.getPort()!=443)||
+                !"/map".equals(u.getPath())||u.getRawQuery()==null)return null;
+            Result result=null;
+            for(String pair:u.getRawQuery().split("&")){
+                String[] kv=pair.split("=",2);
+                if(!"pin".equals(decode(kv[0])))continue;
+                if(kv.length!=2)return null;
+                Result candidate=point(decode(kv[1]));
+                if(candidate==null||(result!=null&&!same(result,candidate)))return null;
+                result=candidate;
+            }
+            return result;
+        }catch(Exception e){return null;}
+    }
+
+    // Android geo share: only explicit coordinates, no text geocoding or
+    // implicit camera center. A q= coordinate is authoritative for geo:0,0.
+    private static Result geoPin(String input) {
+        try {
+            String clean=input.trim();
+            if(!clean.regionMatches(true,0,"geo:",0,4))return null;
+            int q=clean.indexOf('?');
+            if(q<0)return point(clean);
+            Result base=point(clean.substring(0,q));
+            if(base==null)return null;
+            Result target=null;
+            boolean sawQuery=false;
+            for(String pair:clean.substring(q+1).split("&")){
+                String[] kv=pair.split("=",2);
+                if(!"q".equals(decode(kv[0])))continue;
+                if(kv.length!=2||sawQuery)return null;
+                sawQuery=true;
+                String value=decode(kv[1]).trim();
+                // RFC-style label after an exact pin, e.g. 21.25,72.82(Cafe).
+                int label=value.indexOf('(');
+                if(label>=0&&value.endsWith(")"))value=value.substring(0,label).trim();
+                target=point(value);
+                if(target==null)return null;
+            }
+            if(target!=null){
+                if((base.latitude!=0||base.longitude!=0)&&!same(base,target))return null;
+                return target;
+            }
+            return base.latitude!=0||base.longitude!=0?base:null;
+        }catch(Exception e){return null;}
+    }
+
     public static Result parse(String input) {
         if(input==null||input.length()>MAX)return null;
         Result p=point(input);
         if(p!=null)return p;
-        Matcher links=HTTPS.matcher(input.trim());String found=null;
+        Matcher links=HTTPS.matcher(input.trim());
+        String found=null;
+        Result localPin=null;
         while(links.find()){
             String link=links.group().replaceFirst("[),.;\\]}]+$","");
+            Result osm=osmandPin(link);
+            if(osm!=null){
+                if(localPin!=null&&!same(localPin,osm))return null;
+                localPin=osm;
+            }
             if(!allowed(link))continue;
             if(found!=null&&!found.equals(link))return null;
             found=link;
         }
-        return found==null?null:new Result(found,false,Double.NaN,Double.NaN);
+        // Prefer explicit OsmAnd share pin over its secondary rounded geo URI.
+        // Never mix an OsmAnd pin with a separate Google destination.
+        if(localPin!=null)return found==null?localPin:null;
+        if(found!=null){
+            Result exact=exactFromUrl(found);
+            return exact!=null?exact:new Result(found,false,Double.NaN,Double.NaN);
+        }
+        // OsmAnd can share a geo URI on its own, or on a labelled line.
+        Matcher geo=Pattern.compile("(?im)(?:^|\\s)(geo:[^\\r\\n]+)").matcher(input);
+        Result geoResult=null;
+        while(geo.find()){
+            Result candidate=geoPin(geo.group(1));
+            if(candidate==null||(geoResult!=null&&!same(geoResult,candidate)))return null;
+            geoResult=candidate;
+        }
+        return geoResult;
     }
     static boolean allowed(String link){
         if(link==null||link.length()>MAX)return false;
@@ -260,8 +336,13 @@ public final class DestinationInput {
         public final Result destination;
         public final String status;
         public final int redirects;
+        public final String expandedUrl;
         Resolution(Result destination,String status,int redirects){
+            this(destination,status,redirects,null);
+        }
+        Resolution(Result destination,String status,int redirects,String expandedUrl){
             this.destination=destination;this.status=status;this.redirects=redirects;
+            this.expandedUrl=expandedUrl;
         }
     }
     // Runs on an I/O worker. Only HTTP redirects on allowlisted Maps URLs.
@@ -286,6 +367,11 @@ public final class DestinationInput {
             Result p=exactFromUrl(link);
             if(p!=null)return new Resolution(p,"EXACT_COORDINATES",i);
             URI u=URI.create(link);
+            // A named place with opaque feature ID needs the user-visible Maps page.
+            // Do not waste the transport deadline fetching its HTML.
+            if(u.getPath()!=null&&u.getPath().startsWith("/maps/place/")&&
+                u.getPath().matches("(?s).*!1s0x[0-9a-fA-F]{1,16}:0x[0-9a-fA-F]{1,16}(?:!.*|$)"))
+                return new Resolution(null,"PLACE_PAGE_REQUIRED",i,link);
             if(i==MAX_REDIRECTS)return new Resolution(null,"REDIRECT_LIMIT",i);
             // An allowlisted long Maps URL can itself redirect to another Maps
             // URL. Only follow actual redirect headers; never fetch page content.

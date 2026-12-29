@@ -5,6 +5,8 @@ import android.os.SystemClock
 import com.herry.bikedashboard.v3.RouteGeometry
 import com.herry.bikedashboard.v3.RouteGeometry.Point
 import com.herry.bikedashboard.v3.ValhallaRoute
+import com.herry.bikedashboard.v3.ReroutePolicy
+import com.herry.bikedashboard.v3.RouteChoices
 import com.herry.bikedashboard.v3.V3Protocol.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -17,15 +19,19 @@ internal data class ValhallaUi(
     val message:String="Enter destination coordinates and calculate a route.",
     val route:ValhallaRoute?=null,
     val anchor:Point?=null,
-    val automaticLeft:Int=0
+    val automaticLeft:Int=0,
+    val choices:List<ValhallaRoute> = emptyList(),
+    val selectedIndex:Int=0,
+    val cooldownSeconds:Long=0,
+    val requestInFlight:Boolean=false
 )
 internal object ValhallaUiState { val state=MutableStateFlow(ValhallaUi()) }
-internal fun interface RouteCalculator { fun calculate(start:Point,end:Point):ValhallaRoute }
+internal fun interface RouteCalculator { fun calculate(start:Point,end:Point,alternates:Boolean):List<ValhallaRoute> }
 
 /** Owned solely by DashboardService on its main looper. All requests run off
  * main. Generation guards prevent late results resurrecting stopped routes. */
 internal class ValhallaController(private val gps:GpsTracker,private val scope:CoroutineScope,
-    private val calculator:RouteCalculator=RouteCalculator { start,end -> ValhallaClient.fetch(start,end) }) {
+    private val calculator:RouteCalculator=RouteCalculator { start,end,alternates -> ValhallaClient.fetch(start,end,alternates) }) {
     private var route:ValhallaRoute?=null
     private var tracker:ValhallaRoute.Tracker?=null
     private var destination:Point?=null
@@ -35,8 +41,11 @@ internal class ValhallaController(private val gps:GpsTracker,private val scope:C
     private var job:Job?=null
     private var generation=0L
     private var revision=0L
-    private var lastRequestAt=-60000L
-    private var automaticLeft=0
+    private var lastRequestAt=0L
+    private val gate=ReroutePolicy()
+    private var choices:List<ValhallaRoute> = emptyList()
+    private var selectedIndex=0
+    private var requestFailure:String?=null
     private var arrivedAt=0L
     private var lastMatchLog=-10000L
     private var lastMatchKind:ValhallaRoute.Match.Kind?=null
@@ -44,7 +53,14 @@ internal class ValhallaController(private val gps:GpsTracker,private val scope:C
     private var lastGuidanceLog=-10000L
 
     fun notice(text:String){message=text;publish()}
-    private fun publish(){ValhallaUiState.state.value=ValhallaUi(phase,message,route,anchor,automaticLeft)}
+    private fun cooldownSeconds(now:Long=SystemClock.elapsedRealtime()):Long {
+        val ms=gate.waitMillis(now)
+        return ms/1000L+if(ms%1000L>0)1L else 0L
+    }
+    private fun publish(){
+        ValhallaUiState.state.value=ValhallaUi(phase,message,route,anchor,gate.remaining(),
+            choices,selectedIndex,cooldownSeconds(),job!=null)
+    }
     private fun status(state:State,detail:String=message,progress:Boolean=phase!=ValhallaPhase.IDLE&&phase!=ValhallaPhase.ARRIVED):EngineReading {
         message=detail;anchor=null;publish()
         return EngineReading(Snapshot.status(state,false),detail,profile="Valhalla motorcycle (pilot)",
@@ -53,8 +69,9 @@ internal class ValhallaController(private val gps:GpsTracker,private val scope:C
     private fun fix():Location?=gps.routeFix().location?.takeIf { it.hasAccuracy()&&it.accuracy.isFinite()&&it.accuracy in 0f..30f }
     private fun point(l:Location)=Point(l.latitude,l.longitude)
     fun stop(){
-        generation++;job?.cancel();job=null;route=null;tracker=null;destination=null
-        anchor=null;phase=ValhallaPhase.IDLE;automaticLeft=0;revision++
+        generation++;job?.cancel();route=null;tracker=null;destination=null
+        choices=emptyList();selectedIndex=0;requestFailure=null
+        anchor=null;phase=ValhallaPhase.IDLE;gate.newTrip(false);revision++
         message="Valhalla stopped. Enter destination coordinates.";publish()
     }
     fun plan(input:String?,automatic:Boolean){
@@ -71,11 +88,19 @@ internal class ValhallaController(private val gps:GpsTracker,private val scope:C
         if(f==null){message="Waiting for fresh precise phone GPS. Go outdoors and try again.";publish();return}
         val gap=ValhallaRoute.distance(point(f),dest)
         if(gap<15||gap>500000){message="Choose a destination 15 m to 500 km away for this pilot.";publish();return}
-        if(!canRequest()){message="Wait at least 60 seconds between demo requests.";publish();return}
-        destination=dest;automaticLeft=if(automatic)2 else 0
-        request(f,dest,false)
+        if(!canRequest()){message=requestWait();publish();return}
+        destination=dest;gate.newTrip(automatic)
+        request(f,dest,false,false)
     }
-    private fun canRequest()=SystemClock.elapsedRealtime()-lastRequestAt>=60000L&&job==null
+    private fun canRequest(automatic:Boolean=false)=job==null&&gate.canStart(SystemClock.elapsedRealtime(),automatic)
+    private fun requestWait():String = if(job!=null)"Previous route request is finishing." else "Route request cooldown: ${cooldownSeconds()} s."
+    fun select(index:Int){
+        if(phase!=ValhallaPhase.PREVIEW||job!=null)return
+        val chosen=RouteChoices.select(choices,index) ?: return
+        selectedIndex=index;route=chosen;anchor=null;revision++
+        message="Route ${index+1} selected. Verify destination and shape, then Start.";publish()
+        NavDiagnostics.log("VALHALLA ROUTE_SELECTED index=$index total=${choices.size}")
+    }
     fun start(){
         val r=route
         if(phase!=ValhallaPhase.PREVIEW||r==null)return
@@ -85,6 +110,7 @@ internal class ValhallaController(private val gps:GpsTracker,private val scope:C
             message="Moved away from route start. Recalculate from the current location.";publish();return
         }
         tracker=ValhallaRoute.Tracker(r);phase=ValhallaPhase.GUIDING;revision++
+        choices=emptyList();selectedIndex=0;requestFailure=null
         message="Route started. Waiting for first reliable route match.";publish()
         NavDiagnostics.log("VALHALLA START route points=${r.points.size} maneuvers=${r.steps.size}")
     }
@@ -93,52 +119,75 @@ internal class ValhallaController(private val gps:GpsTracker,private val scope:C
         val dest=destination?:return
         val f=fix()
         if(f==null){message="No precise GPS for recalculation.";publish();return}
-        if(!canRequest()){message="Wait at least 60 seconds between demo requests.";publish();return}
+        if(!canRequest()){message=requestWait();publish();return}
         if(ValhallaRoute.distance(point(f),dest)<15){
             message="Destination is very close; confirm it on the phone rather than requesting another route.";publish();return
         }
         // A manual retry from a preview still requires an explicit Start.
-        request(f,dest,phase==ValhallaPhase.GUIDING)
+        request(f,dest,phase==ValhallaPhase.GUIDING,false)
     }
-    private fun request(f:Location,end:Point,activate:Boolean){
-        if(!canRequest())return
+    private fun request(f:Location,end:Point,activate:Boolean,automatic:Boolean) {
+        val now=SystemClock.elapsedRealtime()
+        if(job!=null||!gate.begin(now,automatic))return
         val start=point(f)
         val token=++generation
-        lastRequestAt=SystemClock.elapsedRealtime()
-        route=null;tracker=null;anchor=null;revision++
+        lastRequestAt=now
+        // Keep old tracker privately only for recovery if an active request fails.
+        // Do not publish the old navigation arrows during rerouting.
+        val previousRoute=if(activate)route else null
+        val previousTracker=if(activate)tracker else null
+        route=null;tracker=null;anchor=null;choices=emptyList();selectedIndex=0;revision++
+        requestFailure=null
         phase=if(activate)ValhallaPhase.REROUTING else ValhallaPhase.CALCULATING
-        message=if(activate)"Recalculating route — follow the phone/road signs." else "Calculating motorcycle route…"
-        publish()
-        NavDiagnostics.log("VALHALLA REQUEST reroute=$activate")
-        job=scope.launch {
+        message=if(activate)"Recalculating route — follow the phone/road signs." else "Calculating motorcycle route options…"
+        NavDiagnostics.log("VALHALLA REQUEST reroute=$activate automatic=$automatic remaining=${gate.remaining()}")
+        val pending=scope.launch(start=CoroutineStart.LAZY) {
             try {
-                val result=withContext(Dispatchers.IO){calculator.calculate(start,end)}
+                val result=withContext(Dispatchers.IO){calculator.calculate(start,end,!activate)}
                 if(token!=generation||DashboardState.provider.value!="VALHALLA")return@launch
-                route=result;revision++
+                val valid=RouteChoices.validated(result)
+                val primary=valid.first()
+                route=primary;revision++
                 if(activate){
-                    val fresh=fix()
-                    if(fresh==null||ValhallaRoute.distance(point(fresh),result.points[0])>65){
-                        phase=ValhallaPhase.PREVIEW
-                        message="Route calculated, but start position changed. Verify preview and recalculate if necessary."
-                    } else {
-                        tracker=ValhallaRoute.Tracker(result);phase=ValhallaPhase.GUIDING
-                        message="Corrected route ready."
-                    }
+                    // A rider may travel hundreds of metres while the server answers.
+                    // Match a bounded prefix using fresh GPS before issuing ANY guidance.
+                    val elapsed=SystemClock.elapsedRealtime()-lastRequestAt
+                    tracker=ValhallaRoute.Tracker(primary,ReroutePolicy.initialMatchWindow(elapsed))
+                    phase=ValhallaPhase.GUIDING
+                    message="Corrected route ready — matching your current GPS."
                 } else {
-                    phase=ValhallaPhase.PREVIEW
-                    message="Verify destination and route shape, then press Start."
+                    choices=valid;selectedIndex=0;phase=ValhallaPhase.PREVIEW
+                    message=if(valid.size>1)"Choose a route, verify the destination, then press Start."
+                        else "One suitable route returned. Verify destination and press Start."
                 }
-                NavDiagnostics.log("VALHALLA ROUTE_OK elapsedMs=${SystemClock.elapsedRealtime()-lastRequestAt} points=${result.points.size} maneuvers=${result.steps.size} distance=${result.engineMeters.roundToInt()} endpointSnap=${result.endSnap.roundToInt()}")
+                lastMatchKind=null;lastGuidanceKey=""
+                NavDiagnostics.log("VALHALLA ROUTE_OK elapsedMs=${SystemClock.elapsedRealtime()-lastRequestAt} options=${valid.size} points=${primary.points.size} maneuvers=${primary.steps.size} endpointSnap=${primary.endSnap.roundToInt()}")
             } catch(e:CancellationException){throw e}
             catch(e:Exception){
                 if(token!=generation)return@launch
-                phase=ValhallaPhase.FAILED;route=null;tracker=null
-                message=if(e is ValhallaClient.Failure)e.reason else "Route request failed: ${e.javaClass.simpleName}. Check network and retry when stopped."
-                NavDiagnostics.log("VALHALLA REQUEST_FAILED elapsedMs=${SystemClock.elapsedRealtime()-lastRequestAt} ${e.javaClass.simpleName}")
+                val failure=e as? ValhallaClient.Failure
+                gate.failed(SystemClock.elapsedRealtime(),failure?.httpStatus==429,failure?.retryAfterMs ?: 0L)
+                val detail=failure?.reason ?: "Route request failed: ${e.javaClass.simpleName}"
+                requestFailure=detail
+                if(activate&&previousRoute!=null&&previousTracker!=null){
+                    // Resume matching only; no stale maneuver is force-displayed.
+                    route=previousRoute;tracker=previousTracker;phase=ValhallaPhase.GUIDING
+                    message="$detail. Reroute cooldown ${cooldownSeconds()} s."
+                } else {
+                    phase=ValhallaPhase.FAILED;route=null;tracker=null
+                    message="$detail. Retry after the cooldown."
+                }
+                NavDiagnostics.log("VALHALLA REQUEST_FAILED elapsedMs=${SystemClock.elapsedRealtime()-lastRequestAt} ${e.javaClass.simpleName} cooldownSec=${cooldownSeconds()}")
             } finally {
-                if(token==generation){job=null;publish()}
+                // Stop cancels the coroutine, but the blocking HTTP worker must
+                // actually finish before another request starts.
+                job=null
+                publish()
             }
         }
+        job=pending
+        publish()
+        pending.start()
     }
     fun read():EngineReading {
         return when(phase){
@@ -161,19 +210,26 @@ internal class ValhallaController(private val gps:GpsTracker,private val scope:C
         val now=SystemClock.elapsedRealtime()
         if(m.kind!=lastMatchKind||now-lastMatchLog>=5000L){
             lastMatchKind=m.kind;lastMatchLog=now
-            NavDiagnostics.log("VALHALLA MATCH kind=${m.kind} progress=${m.progress.roundToInt()} accuracy=${f.accuracy.roundToInt()} fixAgeMs=${now-m.fixMs} cooldownMs=${(60000L-(now-lastRequestAt)).coerceAtLeast(0L)}")
+            NavDiagnostics.log("VALHALLA MATCH kind=${m.kind} progress=${m.progress.roundToInt()} accuracy=${f.accuracy.roundToInt()} fixAgeMs=${now-m.fixMs} cooldownMs=${gate.waitMillis(now)} autoLeft=${gate.remaining()}")
         }
         when(m.kind){
             ValhallaRoute.Match.Kind.GPS->return status(State.GPS,"GPS position is stale or inaccurate")
             ValhallaRoute.Match.Kind.UNCERTAIN->return status(State.WAIT,"Route position uncertain — check road and phone")
             ValhallaRoute.Match.Kind.OFF_ROUTE->{
                 val dest=destination
-                if(automaticLeft>0&&dest!=null&&canRequest()&&ValhallaRoute.distance(point(f),dest)>=15){
-                    automaticLeft--;request(f,dest,true)
+                if(gate.remaining()>0&&dest!=null&&ValhallaRoute.distance(point(f),dest)>=15&&canRequest(true)){
+                    request(f,dest,true,true)
                     return status(State.REROUTE,"Off route — calculating corrected route")
                 }
-                val cooldown=((60000L-(now-lastRequestAt)).coerceAtLeast(0L)+999L)/1000L
-                return status(State.REROUTE,if(automaticLeft>0)"Off route — reroute cooldown ${cooldown}s" else "Off route — stop safely and recalculate")
+                val cooldown=cooldownSeconds(now)
+                val reason=when {
+                    dest==null -> "No destination — stop safely and select again"
+                    ValhallaRoute.distance(point(f),dest)<15 -> "Near destination — verify the entrance"
+                    gate.remaining()==0 -> "Automatic reroutes disabled or used up — stop safely and recalculate"
+                    job!=null -> "Off route — previous request finishing"
+                    else -> "Off route — reroute cooldown ${cooldown}s"
+                }
+                return status(State.REROUTE,requestFailure?.let{"$it • $reason"} ?: reason)
             }
             ValhallaRoute.Match.Kind.ARRIVED->{
                 phase=ValhallaPhase.ARRIVED;message="Destination reached";arrivedAt=SystemClock.elapsedRealtime()
@@ -205,6 +261,7 @@ internal class ValhallaController(private val gps:GpsTracker,private val scope:C
             if(g.maneuver==Maneuver.RB)g.roundShape else Maneuver.UNKNOWN,Circulation.UNKNOWN,Heading.UNKNOWN,
             immediate,false,preview,hint.approaching)
         anchor=m.point
+        requestFailure=null
         message="Live Valhalla route • estimated GPS-matched progress";publish()
         return EngineReading(snapshot,message,instruction,null,g.step.road,null,"Valhalla motorcycle (pilot)",
             "valhalla:$revision:${g.step.begin}:${g.insideRoundabout}",true,if(preview!=null)m.point else null,if(preview!=null)bearing else null)

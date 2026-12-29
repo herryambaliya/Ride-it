@@ -1,0 +1,66 @@
+warning: [options] system modules path not set in conjunction with -source 11
+1 warning
+PASS 60 route choice, cooldown, automatic budget, rate limit, late reroute matching and deviation checks.
+warning: [options] system modules path not set in conjunction with -source 11
+1 warning
+PASS 293 Valhalla route/decode/maneuver, stationary, GPS loss, ambiguity, deviation, arrival, near/roundabout and wire checks.
+RIDE-IT DESTINATION STREET READY
+V3 SNAPSHOT COMMITTED: ACTIVE RB distance=60 NEAR=0 HELD=0 TEST=0
+NAV STATE: GPS
+V3 SNAPSHOT COMMITTED: GPS  distance=-1 NEAR=0 HELD=0 TEST=0
+NAV STATE: REROUTE
+V3 SNAPSHOT COMMITTED: REROUTE  distance=-1 NEAR=0 HELD=0 TEST=0
+NAV STATE: IDLE
+V3 SNAPSHOT COMMITTED: IDLE  distance=-1 NEAR=0 HELD=0 TEST=0
+LOCAL MAP COMMITTED: roads=2 route=0
+V3 SNAPSHOT COMMITTED: IDLE  distance=-1 NEAR=0 HELD=0 TEST=0
+NAV STATE: SOURCE
+V3 SNAPSHOT COMMITTED: SOURCE  distance=-1 NEAR=0 HELD=0 TEST=0
+NAV STATE: WAIT
+V3 SNAPSHOT COMMITTED: WAIT  distance=-1 NEAR=0 HELD=0 TEST=0
+NAV STATE: GPS
+V3 SNAPSHOT COMMITTED: GPS  distance=-1 NEAR=0 HELD=0 TEST=0
+NAV STATE: IDLE
+V3 SNAPSHOT COMMITTED: IDLE  distance=-1 NEAR=0 HELD=0 TEST=0
+V3 SNAPSHOT COMMITTED: ACTIVE RB distance=60 NEAR=0 HELD=0 TEST=0
+LOCAL MAP COMMITTED: roads=2 route=6
+V3 SNAPSHOT COMMITTED: ACTIVE RB distance=55 NEAR=0 HELD=0 TEST=0
+V3 SNAPSHOT COMMITTED: ACTIVE RB distance=-1 NEAR=1 HELD=0 TEST=0
+NAV STATE: REROUTE
+V3 SNAPSHOT COMMITTED: REROUTE  distance=-1 NEAR=0 HELD=0 TEST=0
+Accepted: MSTAT|REGION
+Accepted: MSTAT|GPS
+PASS: Valhalla route, independent streets/context, idle/SOURCE/WAIT/GPS heartbeats, mismatched overlay fallback, expiry, permanent street-only page with waiting state, and route cancellation.
+warning: [options] system modules path not set in conjunction with -source 11
+1 warning
+PASS 22 destination-link assertions (explicit pin, redirect simulation, origin/camera rejection, unsupported host).
+warning: [options] system modules path not set in conjunction with -source 11
+1 warning
+PASS 30 cloud resolver checks (transport redirect, private token, pin validation, failures).
+PASS 22 destination-link assertions (explicit pin, redirect simulation, origin/camera rejection, unsupported host).
+PASS 20 place URL regression checks, including canonical browser URL format, cloud reply, mismatched feature ID and viewport rejection.
+PASS Apps Script mocked request, auth, rate-limit, allowlist, redirects and exact URL return.
+warning: [options] system modules path not set in conjunction with -source 11
+1 warning
+PASS: 46 Google navigation, distance evidence, stale state and V301 transport checks
+PASS 59 ride-fix assertions: NOW variants, NEAR expiry, conflicting turns, journey fields, course-up geometry and wire frames.
+RIDE-IT DESTINATION STREET READY
+V3 SNAPSHOT COMMITTED: ACTIVE R distance=-1 NEAR=1 HELD=0 TEST=0
+LOCAL MAP COMMITTED: roads=1 route=0
+PASS: combined screen/large-arrow fallback, all 33 maneuver symbols, distance bounds, NEAR frame, heading-up frame and route match checks.
+PASS 35 navigation reliability assertions (stationary safety, summary parsing, route geometry, wire flags).
+RIDE-IT DESTINATION STREET READY
+V3 SNAPSHOT COMMITTED: ACTIVE R distance=50 NEAR=0 HELD=0 TEST=0
+V3 SNAPSHOT COMMITTED: ACTIVE R distance=-1 NEAR=0 HELD=1 TEST=0
+NAV STATE: IDLE
+V3 SNAPSHOT COMMITTED: IDLE  distance=-1 NEAR=0 HELD=0 TEST=0
+PASS: real route page entry/exit, unavailable page skip, timeout/disconnect/test suppression, LAST and IDLE wire snapshots.
+PASS 95 roundabout, summary card, historical fallback, route projection and wire checks.
+RIDE-IT DESTINATION STREET READY
+V3 SNAPSHOT COMMITTED: ACTIVE RB distance=80 NEAR=0 HELD=0 TEST=0
+ROUTE GAP: LAST instruction only (BLE link alive)
+TIMEOUT: route packets (BLE link alive)
+V3 SNAPSHOT COMMITTED: ACTIVE RB distance=-1 NEAR=0 HELD=1 TEST=0
+NAV STATE: IDLE
+V3 SNAPSHOT COMMITTED: IDLE  distance=-1 NEAR=0 HELD=0 TEST=0
+PASS: roundabout shape/exit, combined map renderer, LAST and cancellation.

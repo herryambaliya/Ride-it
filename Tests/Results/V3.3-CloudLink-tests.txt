@@ -1,0 +1,5 @@
+warning: [options] system modules path not set in conjunction with -source 11
+1 warning
+PASS 30 cloud resolver checks (transport redirect, private token, pin validation, failures).
+PASS 22 destination-link assertions (explicit pin, redirect simulation, origin/camera rejection, unsupported host).
+PASS Apps Script mocked request, auth, rate-limit, allowlist, redirects and exact URL return.
